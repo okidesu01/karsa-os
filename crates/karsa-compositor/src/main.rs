@@ -1,11 +1,15 @@
+mod popups;
 mod shell;
 mod state;
 
-use crate::shell::{DockAction, ShellUi};
-use crate::state::{init_workspaces, GrabState, KarsaClientData, KarsaState, TITLEBAR_H, TOP_BAR_H};
+use crate::popups::{execute_kickoff_action, refresh_tray_async, step_calendar, ActivePopup};
+use crate::shell::{PanelHit, PopupHit, ShellUi};
+use crate::state::{init_workspaces, AsyncShellUpdate, GrabState, KarsaClientData, KarsaState, TITLEBAR_H};
 use input::Libinput;
-use karsa_core::{ConfigWatcher, KarsaConfig};
+use karsa_core::sysctl::{self, verify_password_unix_chkpwd};
+use karsa_core::{clear_notifications, push_notification, ConfigWatcher, KarsaConfig};
 use karsa_drm::DrmOutputScanout;
+use karsa_ui::apply_bgra_display_filter;
 use smithay::{
     backend::{
         input::{
@@ -57,10 +61,12 @@ use smithay::{
 };
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
 
 render_elements! {
     pub KarsaRenderElement<=PixmanRenderer>;
@@ -76,6 +82,21 @@ fn find_drm_device_path() -> String {
         }
     }
     "/dev/dri/card0".to_string()
+}
+
+fn start_user_audio_stack_best_effort() {
+    for bin in ["pipewire", "wireplumber", "pipewire-pulse"] {
+        if Path::new(&format!("/usr/bin/{bin}")).exists() {
+            let _ = Command::new("/usr/bin/pkill")
+                .args(["-0", "-u", &std::env::var("USER").unwrap_or_else(|_| "karsa".into()), bin])
+                .status()
+                .map(|st| {
+                    if !st.success() {
+                        let _ = Command::new(format!("/usr/bin/{bin}")).spawn();
+                    }
+                });
+        }
+    }
 }
 
 fn render_frame(
@@ -94,7 +115,8 @@ fn render_frame(
         pixel_buf.resize(needed, 0);
     }
 
-    let pal = state.config.palette();
+    let cfg = state.config.clone();
+    let pal = cfg.palette();
     state.shell.titlebar_hits.clear();
 
     let mut elements: Vec<KarsaRenderElement> = Vec::new();
@@ -104,102 +126,113 @@ fn render_frame(
         elements.push(cur.into());
     }
 
-    // 2. Command Center overlay (if open)
-    if let Some(cmd) = state.shell.command_center_element(renderer, w, h, &pal) {
-        elements.push(cmd.into());
-    }
-
-    // 3. Top Bar
-    let ws_counts = [
-        state.workspaces[0].order.len(),
-        state.workspaces[1].order.len(),
-        state.workspaces[2].order.len(),
-        state.workspaces[3].order.len(),
-    ];
-    let ws_names = [
-        state.workspaces[0].name,
-        state.workspaces[1].name,
-        state.workspaces[2].name,
-        state.workspaces[3].name,
-    ];
-    let focused_title = state
-        .focused_id
-        .as_ref()
-        .map(|id| state.window_title(id))
-        .unwrap_or_else(|| "KarsaDE • Tekan Super untuk Command Center".to_string());
-
-    if let Some(tb) = state.shell.top_bar_element(
-        renderer,
-        w,
-        state.active_ws,
-        ws_counts,
-        ws_names,
-        state.workspaces[state.active_ws].layout,
-        &focused_title,
-        &pal,
-    ) {
-        elements.push(tb.into());
-    }
-
-    // 4. Floating Dock
-    let running_app_ids: Vec<String> = state
-        .windows_by_id
-        .keys()
-        .map(|id| state.window_app_id(id))
-        .collect();
-    if let Some(dock) = state
-        .shell
-        .dock_element(renderer, w, h, &running_app_ids, &pal)
-    {
-        elements.push(dock.into());
-    }
-
-    // 5. Windows in active workspace (front-to-back according to Space Z-order)
-    let space_windows: Vec<Window> = state.space.elements().rev().cloned().collect();
-    let active_ids: Vec<_> = state.windows_by_id.keys().cloned().collect();
-    state.shell.prune_frame_caches(&active_ids);
-
-    for win in &space_windows {
-        let Some(id) = KarsaState::window_id(win) else {
-            continue;
-        };
-        let Some(loc) = state.space.element_location(win) else {
-            continue;
-        };
-        let Some(meta) = state.window_meta.get(&id).cloned() else {
-            continue;
-        };
-        let is_focused = state.focused_id.as_ref() == Some(&id);
-        let title = state.window_title(&id);
-
-        // Client surface elements (above its frame)
-        let win_elems: Vec<WaylandSurfaceRenderElement<PixmanRenderer>> =
-            win.render_elements(renderer, loc.to_physical(1), (1.0, 1.0).into(), 1.0);
-        for we in win_elems {
-            elements.push(we.into());
-        }
-
-        // Server-side window frame + titlebar behind client surface
-        if let Some(frame_el) = state.shell.window_frame_element(
+    if state.locked {
+        if let Some(lock_el) = state.shell.lock_screen_element(
             renderer,
-            &id,
-            loc,
-            (meta.mapped_geo.size.w, meta.mapped_geo.size.h),
-            &title,
-            is_focused,
-            meta.floating,
+            w,
+            h,
+            &state.lock_password,
+            state.lock_error.as_deref(),
             &pal,
         ) {
-            elements.push(frame_el.into());
+            elements.push(lock_el.into());
+        }
+    } else {
+        // 2. Active Plasma Popup (Kickoff, Wi-Fi, Bluetooth, Audio, Power, Calendar, Context)
+        if let Some(pop_el) = state.shell.popup_element(renderer, w, h, &cfg) {
+            elements.push(pop_el.into());
+        }
+
+        // 3. Live Notification Toast
+        if let Some(toast_el) = state.shell.toast_element(renderer, w, h, &cfg, &pal) {
+            elements.push(toast_el.into());
+        }
+
+        // 4. Unified KDE Plasma Panel
+        let tasks: Vec<_> = state.workspaces[state.active_ws]
+            .order
+            .iter()
+            .filter_map(|id| {
+                let meta = state.window_meta.get(id)?;
+                Some((
+                    id.clone(),
+                    state.window_title(id),
+                    state.window_app_id(id),
+                    state.focused_id.as_ref() == Some(id),
+                    meta.minimized,
+                ))
+            })
+            .collect();
+
+        if let Some(panel_el) = state.shell.plasma_panel_element(
+            renderer,
+            w,
+            h,
+            &cfg,
+            state.active_ws,
+            state.workspaces[state.active_ws].layout,
+            &tasks,
+            &pal,
+        ) {
+            elements.push(panel_el.into());
+        }
+
+        // 5. Windows in active workspace (front-to-back)
+        let space_windows: Vec<Window> = state.space.elements().rev().cloned().collect();
+        let active_ids: Vec<_> = state.windows_by_id.keys().cloned().collect();
+        state.shell.prune_frame_caches(&active_ids);
+
+        for win in &space_windows {
+            let Some(id) = KarsaState::window_id(win) else {
+                continue;
+            };
+            let Some(loc) = state.space.element_location(win) else {
+                continue;
+            };
+            let Some(meta) = state.window_meta.get(&id).cloned() else {
+                continue;
+            };
+            if meta.minimized {
+                continue;
+            }
+            let is_focused = state.focused_id.as_ref() == Some(&id);
+            let title = state.window_title(&id);
+
+            let win_elems: Vec<WaylandSurfaceRenderElement<PixmanRenderer>> =
+                win.render_elements(renderer, loc.to_physical(1), (1.0, 1.0).into(), 1.0);
+            for we in win_elems {
+                elements.push(we.into());
+            }
+
+            if let Some(frame_el) = state.shell.window_frame_element(
+                renderer,
+                &id,
+                loc,
+                (meta.mapped_geo.size.w, meta.mapped_geo.size.h),
+                &title,
+                is_focused,
+                meta.floating,
+                &pal,
+            ) {
+                elements.push(frame_el.into());
+            }
+        }
+
+        // 6. Desktop Plasmoid Widget Card
+        if let Some(w_el) = state.shell.desktop_widget_element(renderer, w, &cfg, &pal) {
+            elements.push(w_el.into());
+        }
+
+        // 7. Styled Wallpaper
+        if let Some(wp) =
+            state
+                .shell
+                .wallpaper_element(renderer, w, h, &cfg.wallpaper_style, &pal)
+        {
+            elements.push(wp.into());
         }
     }
 
-    // 6. Wallpaper (bottom-most)
-    if let Some(wp) = state.shell.wallpaper_element(renderer, w, h, &pal) {
-        elements.push(wp.into());
-    }
-
-    // Bind slice as PixmanImage (FormatCode::X8R8G8B8 = little-endian [B,G,R,X])
     let img_ptr = pixel_buf.as_mut_ptr() as *mut u32;
     let img = unsafe {
         PixmanImage::from_raw_mut(
@@ -224,6 +257,11 @@ fn render_frame(
         }
     }
 
+    // Apply software brightness / Night Light filter when active
+    if cfg.brightness_pct < 100 || cfg.night_light {
+        apply_bgra_display_filter(pixel_buf, cfg.brightness_pct, cfg.night_light);
+    }
+
     if let Err(e) = drm.present_bgra(pixel_buf, stride_bytes) {
         log::warn!("present_bgra gagal: {e}");
     }
@@ -231,6 +269,246 @@ fn render_frame(
     let elapsed_ms = start_time.elapsed().as_millis() as u32;
     state.send_frame_callbacks(elapsed_ms);
     state.needs_redraw = false;
+}
+
+fn spawn_wifi_connect(
+    tx: mpsc::Sender<AsyncShellUpdate>,
+    ssid: String,
+    password: String,
+    cfg_brightness: u8,
+) {
+    std::thread::spawn(move || {
+        match sysctl::connect_wifi(&ssid, &password) {
+            Ok(msg) => {
+                push_notification("wifi", "Wi-Fi Terhubung", &msg);
+                let _ = tx.send(AsyncShellUpdate::ActionToast {
+                    category: "wifi".into(),
+                    title: "Wi-Fi Terhubung".into(),
+                    body: msg,
+                });
+            }
+            Err(err) => {
+                push_notification("wifi", "Wi-Fi Gagal", &err);
+                let _ = tx.send(AsyncShellUpdate::ActionToast {
+                    category: "wifi".into(),
+                    title: "Wi-Fi Gagal".into(),
+                    body: err,
+                });
+            }
+        }
+        let _ = tx.send(AsyncShellUpdate::NetworkOverview(sysctl::get_network_overview()));
+        let (nets, msg) = sysctl::scan_wifi_networks(false);
+        let _ = tx.send(AsyncShellUpdate::WifiScan(nets, msg));
+        let _ = tx.send(AsyncShellUpdate::Power(sysctl::get_power_state(cfg_brightness)));
+    });
+}
+
+fn handle_popup_click(state: &mut KarsaState, hit: PopupHit, px: f32) {
+    let tx = state.async_tx.clone();
+    match hit {
+        PopupHit::KickoffSelectTab(tab) => {
+            state.shell.kickoff_tab = tab;
+            state.shell.kickoff_selected = 0;
+        }
+        PopupHit::KickoffRunIdx(idx) => {
+            if let Some(item) = state.shell.kickoff_items.get(idx).cloned() {
+                execute_kickoff_action(state, item.action);
+            }
+        }
+        PopupHit::KickoffExec(act) => {
+            execute_kickoff_action(state, act);
+        }
+        PopupHit::WifiToggle(on) => {
+            std::thread::spawn(move || {
+                match sysctl::set_wifi_enabled(on) {
+                    Ok(m) => {
+                        push_notification("wifi", "Status Wi-Fi", &m);
+                        let _ = tx.send(AsyncShellUpdate::ActionToast {
+                            category: "wifi".into(),
+                            title: "Status Wi-Fi".into(),
+                            body: m,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(AsyncShellUpdate::ActionToast {
+                            category: "wifi".into(),
+                            title: "Wi-Fi Error".into(),
+                            body: e,
+                        });
+                    }
+                }
+                let _ = tx.send(AsyncShellUpdate::NetworkOverview(sysctl::get_network_overview()));
+            });
+        }
+        PopupHit::HotspotToggle(on) => {
+            let ssid = state.config.hotspot_ssid.clone();
+            let pw = state.config.hotspot_password.clone();
+            let band = state.config.hotspot_band.clone();
+            std::thread::spawn(move || {
+                let res = if on {
+                    sysctl::start_hotspot(&ssid, &pw, &band)
+                } else {
+                    sysctl::stop_hotspot()
+                };
+                match res {
+                    Ok(m) => {
+                        push_notification("hotspot", "Hotspot Wi-Fi", &m);
+                        let _ = tx.send(AsyncShellUpdate::ActionToast {
+                            category: "hotspot".into(),
+                            title: "Hotspot Wi-Fi".into(),
+                            body: m,
+                        });
+                    }
+                    Err(e) => {
+                        push_notification("hotspot", "Hotspot Gagal", &e);
+                        let _ = tx.send(AsyncShellUpdate::ActionToast {
+                            category: "hotspot".into(),
+                            title: "Hotspot Gagal".into(),
+                            body: e,
+                        });
+                    }
+                }
+                let _ = tx.send(AsyncShellUpdate::NetworkOverview(sysctl::get_network_overview()));
+            });
+        }
+        PopupHit::WifiScan => {
+            state.shell.wifi_status = "Memindai jaringan Wi-Fi...".to_string();
+            std::thread::spawn(move || {
+                let (nets, msg) = sysctl::scan_wifi_networks(true);
+                let _ = tx.send(AsyncShellUpdate::WifiScan(nets, msg));
+                let _ = tx.send(AsyncShellUpdate::NetworkOverview(sysctl::get_network_overview()));
+            });
+        }
+        PopupHit::WifiSelectSsid(idx) => {
+            if let Some(net) = state.shell.wifi_list.get(idx).cloned() {
+                if net.in_use {
+                    std::thread::spawn(move || {
+                        let res = sysctl::disconnect_wifi();
+                        let body = res.unwrap_or_else(|e| e);
+                        let _ = tx.send(AsyncShellUpdate::ActionToast {
+                            category: "wifi".into(),
+                            title: "Wi-Fi".into(),
+                            body,
+                        });
+                        let _ = tx.send(AsyncShellUpdate::NetworkOverview(sysctl::get_network_overview()));
+                        let (nets, msg) = sysctl::scan_wifi_networks(false);
+                        let _ = tx.send(AsyncShellUpdate::WifiScan(nets, msg));
+                    });
+                    state.shell.wifi_selected_ssid = None;
+                } else {
+                    state.shell.wifi_selected_ssid = Some(net.ssid);
+                    state.shell.wifi_password_input.clear();
+                }
+            }
+        }
+        PopupHit::WifiConnectSelected => {
+            if let Some(ssid) = state.shell.wifi_selected_ssid.take() {
+                let pw = std::mem::take(&mut state.shell.wifi_password_input);
+                spawn_wifi_connect(tx, ssid, pw, state.config.brightness_pct);
+            }
+        }
+        PopupHit::BtTogglePower(on) => {
+            std::thread::spawn(move || {
+                let msg = sysctl::set_bluetooth_power(on).unwrap_or_else(|e| e);
+                push_notification("bluetooth", "Bluetooth", &msg);
+                let _ = tx.send(AsyncShellUpdate::ActionToast {
+                    category: "bluetooth".into(),
+                    title: "Bluetooth".into(),
+                    body: msg,
+                });
+                let _ = tx.send(AsyncShellUpdate::Bluetooth(sysctl::get_bluetooth_state()));
+            });
+        }
+        PopupHit::BtToggleDiscoverable(on) => {
+            std::thread::spawn(move || {
+                let _ = sysctl::set_bluetooth_discoverable(on);
+                let _ = tx.send(AsyncShellUpdate::Bluetooth(sysctl::get_bluetooth_state()));
+            });
+        }
+        PopupHit::BtScan => {
+            std::thread::spawn(move || {
+                let _ = sysctl::scan_bluetooth_brief();
+                let _ = tx.send(AsyncShellUpdate::Bluetooth(sysctl::get_bluetooth_state()));
+            });
+        }
+        PopupHit::BtToggleDevice(idx) => {
+            if let Some(dev) = state.shell.bt_state.devices.get(idx).cloned() {
+                std::thread::spawn(move || {
+                    let res = if dev.connected {
+                        sysctl::bt_action("disconnect", &dev.mac)
+                    } else {
+                        if !dev.paired {
+                            let _ = sysctl::bt_action("pair", &dev.mac);
+                            let _ = sysctl::bt_action("trust", &dev.mac);
+                        }
+                        sysctl::bt_action("connect", &dev.mac)
+                    };
+                    let body = res.unwrap_or_else(|e| e);
+                    push_notification("bluetooth", "Bluetooth", &body);
+                    let _ = tx.send(AsyncShellUpdate::ActionToast {
+                        category: "bluetooth".into(),
+                        title: "Bluetooth".into(),
+                        body,
+                    });
+                    let _ = tx.send(AsyncShellUpdate::Bluetooth(sysctl::get_bluetooth_state()));
+                });
+            }
+        }
+        PopupHit::AudioSlider(bar) => {
+            let ratio = ((px - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+            let pct = (ratio * 100.0).round() as u8;
+            state.shell.audio_state.volume_pct = pct;
+            std::thread::spawn(move || {
+                let st = sysctl::set_audio_volume(pct);
+                let _ = tx.send(AsyncShellUpdate::Audio(st));
+            });
+        }
+        PopupHit::AudioMuteToggle => {
+            std::thread::spawn(move || {
+                let st = sysctl::toggle_audio_mute();
+                let _ = tx.send(AsyncShellUpdate::Audio(st));
+            });
+        }
+        PopupHit::BrightnessSlider(bar) => {
+            let ratio = ((px - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+            let pct = (25.0 + ratio * 75.0).round() as u8;
+            state.config.brightness_pct = pct.clamp(25, 100);
+            let _ = state.config.save();
+            sysctl::set_hw_brightness(state.config.brightness_pct);
+        }
+        PopupHit::NightLightToggle => {
+            state.config.night_light = !state.config.night_light;
+            let _ = state.config.save();
+            let on = state.config.night_light;
+            state.shell.push_toast(
+                "display",
+                "Night Light",
+                if on { "Cahaya hangat diaktifkan." } else { "Night Light dimatikan." },
+            );
+        }
+        PopupHit::PowerProfile(prof) => {
+            state.config.power_profile = prof.to_string();
+            let _ = state.config.save();
+            state
+                .shell
+                .push_toast("power", "Profil Daya", &format!("Profil diatur ke '{prof}'."));
+        }
+        PopupHit::ClearNotifications => {
+            clear_notifications();
+            state.shell.notifications.clear();
+            state.shell.unread_notify_count = 0;
+        }
+        PopupHit::CalMonthDelta(delta) => {
+            let (ny, nm) = step_calendar(state.shell.cal_year, state.shell.cal_month, delta);
+            state.shell.cal_year = ny;
+            state.shell.cal_month = nm;
+        }
+        PopupHit::OpenSettingsTab(tab) => {
+            state.shell.active_popup = ActivePopup::None;
+            state.spawn_app("/usr/local/bin/karsa-settings", &["--tab", tab]);
+        }
+    }
+    state.needs_redraw = true;
 }
 
 fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent<B>) {
@@ -243,11 +521,42 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
 
             if let Some(kbd) = state.seat.get_keyboard() {
                 let mut handled_shortcut = false;
-                let mut open_cmd_on_tap = false;
+                let mut open_kickoff_on_tap = false;
 
                 kbd.input::<(), _>(state, keycode, key_state, serial, time, |st, mods, handle| {
                     let sym = handle.modified_sym();
                     let raw_syms = handle.raw_syms();
+
+                    // Lock Screen captures all keyboard input
+                    if st.locked {
+                        if key_state == KeyState::Pressed {
+                            if sym == Keysym::Return || sym == Keysym::KP_Enter {
+                                let user = std::env::var("USER").unwrap_or_else(|_| "karsa".into());
+                                if verify_password_unix_chkpwd(&user, &st.lock_password) {
+                                    st.locked = false;
+                                    st.lock_password.clear();
+                                    st.lock_error = None;
+                                } else {
+                                    st.lock_password.clear();
+                                    st.lock_error = Some("Kata sandi salah.".to_string());
+                                }
+                                st.needs_redraw = true;
+                            } else if sym == Keysym::BackSpace {
+                                st.lock_password.pop();
+                                st.lock_error = None;
+                                st.needs_redraw = true;
+                            } else if let Some(ch) = sym.key_char() {
+                                if !ch.is_control() {
+                                    st.lock_password.push(ch);
+                                    st.lock_error = None;
+                                    st.needs_redraw = true;
+                                }
+                            }
+                        }
+                        handled_shortcut = true;
+                        return FilterResult::Intercept(());
+                    }
+
                     let is_super_key = raw_syms
                         .iter()
                         .any(|s| *s == Keysym::Super_L || *s == Keysym::Super_R);
@@ -258,7 +567,7 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
                             st.super_used_chord = false;
                         } else {
                             if st.super_pressed && !st.super_used_chord {
-                                open_cmd_on_tap = true;
+                                open_kickoff_on_tap = true;
                             }
                             st.super_pressed = false;
                         }
@@ -269,49 +578,96 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
                         st.super_used_chord = true;
                     }
 
-                    // If Command Center is open, intercept keyboard input
-                    if st.shell.cmd_open && key_state == KeyState::Pressed {
+                    // Active Kickoff Menu keyboard capture
+                    if matches!(st.shell.active_popup, ActivePopup::KickoffMenu)
+                        && key_state == KeyState::Pressed
+                    {
                         handled_shortcut = true;
                         if sym == Keysym::Escape {
-                            st.shell.cmd_open = false;
-                            st.needs_redraw = true;
+                            st.shell.active_popup = ActivePopup::None;
                         } else if sym == Keysym::Return || sym == Keysym::KP_Enter {
-                            if let Some(entry) = st.shell.cmd_items.get(st.shell.cmd_selected).cloned() {
-                                ShellUi::execute_command_entry(st, entry.action);
+                            if let Some(entry) =
+                                st.shell.kickoff_items.get(st.shell.kickoff_selected).cloned()
+                            {
+                                execute_kickoff_action(st, entry.action);
                             }
                         } else if sym == Keysym::Down {
-                            if !st.shell.cmd_items.is_empty() {
-                                st.shell.cmd_selected =
-                                    (st.shell.cmd_selected + 1) % st.shell.cmd_items.len();
+                            if !st.shell.kickoff_items.is_empty() {
+                                st.shell.kickoff_selected =
+                                    (st.shell.kickoff_selected + 1) % st.shell.kickoff_items.len();
                             }
-                            st.needs_redraw = true;
                         } else if sym == Keysym::Up {
-                            if !st.shell.cmd_items.is_empty() {
-                                let n = st.shell.cmd_items.len();
-                                st.shell.cmd_selected = (st.shell.cmd_selected + n - 1) % n;
+                            if !st.shell.kickoff_items.is_empty() {
+                                let n = st.shell.kickoff_items.len();
+                                st.shell.kickoff_selected =
+                                    (st.shell.kickoff_selected + n - 1) % n;
                             }
-                            st.needs_redraw = true;
                         } else if sym == Keysym::BackSpace {
-                            st.shell.cmd_query.pop();
-                            st.shell.refresh_command_items();
-                            st.needs_redraw = true;
+                            st.shell.kickoff_query.pop();
+                            st.shell.kickoff_selected = 0;
                         } else if let Some(ch) = sym.key_char() {
                             if !ch.is_control() {
-                                st.shell.cmd_query.push(ch);
-                                st.shell.refresh_command_items();
-                                st.needs_redraw = true;
+                                st.shell.kickoff_query.push(ch);
+                                st.shell.kickoff_selected = 0;
                             }
                         }
+                        st.needs_redraw = true;
+                        return FilterResult::Intercept(());
+                    }
+
+                    // Wi-Fi password input inside NetworkApplet
+                    if matches!(st.shell.active_popup, ActivePopup::NetworkApplet)
+                        && st.shell.wifi_selected_ssid.is_some()
+                        && key_state == KeyState::Pressed
+                    {
+                        handled_shortcut = true;
+                        if sym == Keysym::Escape {
+                            st.shell.wifi_selected_ssid = None;
+                            st.shell.wifi_password_input.clear();
+                        } else if sym == Keysym::BackSpace {
+                            st.shell.wifi_password_input.pop();
+                        } else if sym == Keysym::Return || sym == Keysym::KP_Enter {
+                            if let Some(ssid) = st.shell.wifi_selected_ssid.take() {
+                                let pw = std::mem::take(&mut st.shell.wifi_password_input);
+                                spawn_wifi_connect(
+                                    st.async_tx.clone(),
+                                    ssid,
+                                    pw,
+                                    st.config.brightness_pct,
+                                );
+                            }
+                        } else if let Some(ch) = sym.key_char() {
+                            if !ch.is_control() {
+                                st.shell.wifi_password_input.push(ch);
+                            }
+                        }
+                        st.needs_redraw = true;
+                        return FilterResult::Intercept(());
+                    }
+
+                    // Escape closes any open Plasma popup
+                    if key_state == KeyState::Pressed
+                        && sym == Keysym::Escape
+                        && !matches!(st.shell.active_popup, ActivePopup::None)
+                    {
+                        st.shell.active_popup = ActivePopup::None;
+                        st.needs_redraw = true;
+                        handled_shortcut = true;
                         return FilterResult::Intercept(());
                     }
 
                     if key_state == KeyState::Pressed {
-                        // Alt+Space or Super+P toggles Command Center
+                        if mods.ctrl && mods.shift && sym == Keysym::Escape {
+                            st.spawn_app("/usr/local/bin/karsa-monitor", &[]);
+                            handled_shortcut = true;
+                            return FilterResult::Intercept(());
+                        }
+
                         if (mods.alt && sym == Keysym::space)
                             || ((mods.logo || st.super_pressed)
                                 && (sym == Keysym::p || sym == Keysym::P))
                         {
-                            st.shell.toggle_command_center();
+                            st.shell.toggle_popup(ActivePopup::KickoffMenu);
                             st.needs_redraw = true;
                             handled_shortcut = true;
                             return FilterResult::Intercept(());
@@ -336,8 +692,19 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
                                     }
                                     return FilterResult::Intercept(());
                                 }
+                                Keysym::t | Keysym::T => {
+                                    st.spawn_app("/usr/local/bin/karsa-editor", &[]);
+                                    return FilterResult::Intercept(());
+                                }
                                 Keysym::i | Keysym::I | Keysym::comma => {
                                     st.spawn_app("/usr/local/bin/karsa-settings", &[]);
+                                    return FilterResult::Intercept(());
+                                }
+                                Keysym::l | Keysym::L if mods.shift => {
+                                    st.locked = true;
+                                    st.lock_password.clear();
+                                    st.lock_error = None;
+                                    st.needs_redraw = true;
                                     return FilterResult::Intercept(());
                                 }
                                 Keysym::space => {
@@ -414,8 +781,8 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
                     FilterResult::Forward
                 });
 
-                if open_cmd_on_tap && !handled_shortcut {
-                    state.shell.toggle_command_center();
+                if open_kickoff_on_tap && !handled_shortcut && !state.locked {
+                    state.shell.toggle_popup(ActivePopup::KickoffMenu);
                     state.needs_redraw = true;
                 }
             }
@@ -438,6 +805,9 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
             handle_pointer_move_common(state, event.time_msec());
         }
         InputEvent::PointerButton { event, .. } => {
+            if state.locked {
+                return;
+            }
             let btn = event.button_code();
             let pressed = event.state() == ButtonState::Pressed;
             let time = event.time_msec();
@@ -451,73 +821,72 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
                     return;
                 }
             } else if btn == BTN_LEFT {
-                // 1. Check Command Center overlay
-                if state.shell.cmd_open {
-                    if !state.shell.cmd_modal_rect.contains(px, py) {
-                        state.shell.cmd_open = false;
-                        state.needs_redraw = true;
-                    } else {
-                        let clicked_row = state
+                // 1. Check active Plasma popup hits
+                if !matches!(state.shell.active_popup, ActivePopup::None) {
+                    if state.shell.popup_rect.contains(px, py) {
+                        let matched = state
                             .shell
-                            .cmd_row_rects
+                            .popup_hits
                             .iter()
-                            .position(|r| r.contains(px, py));
-                        if let Some(idx) = clicked_row {
-                            if let Some(entry) = state.shell.cmd_items.get(idx).cloned() {
-                                ShellUi::execute_command_entry(state, entry.action);
-                            }
+                            .find(|(_, r)| r.contains(px, py))
+                            .map(|(h, _)| h.clone());
+                        if let Some(hit) = matched {
+                            handle_popup_click(state, hit, px);
                         }
+                        return;
+                    } else if !state.shell.panel_rect.contains(px, py) {
+                        state.shell.active_popup = ActivePopup::None;
+                        state.needs_redraw = true;
                     }
-                    return;
                 }
 
-                // 2. Check Top Bar buttons
-                if state.shell.top_bar_rect.contains(px, py) {
-                    if state.shell.cmd_btn_rect.contains(px, py) {
-                        state.shell.toggle_command_center();
-                    } else if state.shell.layout_btn_rect.contains(px, py) {
-                        state.toggle_workspace_layout();
-                    } else if state.shell.power_btn_rect.contains(px, py) {
-                        state.should_quit = true;
-                    } else {
-                        for (i, r) in state.shell.ws_btn_rects.iter().enumerate() {
-                            if r.contains(px, py) {
-                                state.switch_workspace(i);
-                                break;
-                            }
-                        }
-                    }
-                    state.needs_redraw = true;
-                    return;
-                }
-
-                // 3. Check Floating Dock
-                if state.shell.dock_rect.contains(px, py) {
-                    let act = state
+                // 2. Check Unified Plasma Panel
+                if state.shell.panel_rect.contains(px, py) {
+                    let matched = state
                         .shell
-                        .dock_items
+                        .panel_hits
                         .iter()
                         .find(|(_, r)| r.contains(px, py))
-                        .map(|(a, _)| a.clone());
-                    if let Some(action) = act {
-                        match action {
-                            DockAction::ToggleCommand => state.shell.toggle_command_center(),
-                            DockAction::LaunchTerm => {
-                                state.spawn_app("/usr/local/bin/karsa-term", &[])
+                        .map(|(h, _)| h.clone());
+                    if let Some(hit) = matched {
+                        match hit {
+                            PanelHit::ToggleKickoff => state.shell.toggle_popup(ActivePopup::KickoffMenu),
+                            PanelHit::Launch(bin) => {
+                                state.shell.active_popup = ActivePopup::None;
+                                state.spawn_app(bin, &[]);
                             }
-                            DockAction::LaunchFiles => {
-                                state.spawn_app("/usr/local/bin/karsa-files", &[])
+                            PanelHit::TaskWindow(wid) => {
+                                state.shell.active_popup = ActivePopup::None;
+                                state.restore_or_toggle_taskbar_window(&wid);
                             }
-                            DockAction::LaunchSettings => {
-                                state.spawn_app("/usr/local/bin/karsa-settings", &[])
+                            PanelHit::Workspace(ws) => state.switch_workspace(ws),
+                            PanelHit::ToggleLayout => state.toggle_workspace_layout(),
+                            PanelHit::OpenNet => {
+                                state.shell.toggle_popup(ActivePopup::NetworkApplet);
+                                refresh_tray_async(state.async_tx.clone(), state.config.brightness_pct);
                             }
+                            PanelHit::OpenBt => {
+                                state.shell.toggle_popup(ActivePopup::BluetoothApplet);
+                                refresh_tray_async(state.async_tx.clone(), state.config.brightness_pct);
+                            }
+                            PanelHit::OpenAudio => {
+                                state.shell.toggle_popup(ActivePopup::AudioApplet);
+                                refresh_tray_async(state.async_tx.clone(), state.config.brightness_pct);
+                            }
+                            PanelHit::OpenPower => {
+                                state.shell.toggle_popup(ActivePopup::PowerApplet);
+                                refresh_tray_async(state.async_tx.clone(), state.config.brightness_pct);
+                            }
+                            PanelHit::OpenNotify => state.shell.toggle_popup(ActivePopup::NotificationCenter),
+                            PanelHit::OpenCalendar => state.shell.toggle_popup(ActivePopup::CalendarPopup),
+                            PanelHit::ShowDesktop => state.toggle_show_desktop(),
                         }
                         state.needs_redraw = true;
                     }
                     return;
                 }
 
-                // 4. Check Window Titlebars & Resize Grips
+                // 3. Check 4-button Window Titlebars & Resize Grips
                 let hits = state.shell.titlebar_hits.clone();
                 for hit in hits {
                     if hit.close_btn.contains(px, py) {
@@ -532,6 +901,10 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
                     if hit.float_btn.contains(px, py) {
                         state.focus_window(Some(hit.win_id.clone()));
                         state.toggle_focused_floating();
+                        return;
+                    }
+                    if hit.min_btn.contains(px, py) {
+                        state.minimize_window(&hit.win_id);
                         return;
                     }
                     if hit.bar_rect.contains(px, py) {
@@ -563,9 +936,19 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
                         return;
                     }
                 }
+            } else if btn == BTN_RIGHT && pressed {
+                let under_win = state.space.element_under(state.pointer_loc).is_some();
+                if !under_win && !state.shell.panel_rect.contains(px, py) {
+                    state.shell.active_popup = ActivePopup::DesktopContextMenu {
+                        x: px as i32,
+                        y: py as i32,
+                    };
+                    state.needs_redraw = true;
+                    return;
+                }
             }
 
-            // 5. Focus window under pointer & forward to Wayland client
+            // 4. Focus window under pointer & forward to Wayland client
             if pressed {
                 if let Some((win, _)) = state.space.element_under(state.pointer_loc) {
                     let wid = KarsaState::window_id(&win);
@@ -590,6 +973,9 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
             }
         }
         InputEvent::PointerAxis { event, .. } => {
+            if state.locked {
+                return;
+            }
             let mut frame = AxisFrame::new(event.time_msec()).source(AxisSource::Wheel);
             let dir = if state.config.natural_scroll { -1.0 } else { 1.0 };
             if let Some(v) = event.amount(Axis::Vertical) {
@@ -610,6 +996,11 @@ fn handle_input_event<B: InputBackend>(state: &mut KarsaState, event: InputEvent
 }
 
 fn handle_pointer_move_common(state: &mut KarsaState, time: u32) {
+    if state.locked {
+        state.needs_redraw = true;
+        return;
+    }
+    let min_top = state.panel_reserved_top() + TITLEBAR_H;
     match state.grab.clone() {
         GrabState::Move {
             win_id,
@@ -618,11 +1009,8 @@ fn handle_pointer_move_common(state: &mut KarsaState, time: u32) {
         } => {
             let dx = (state.pointer_loc.x - start_pointer.x) as i32;
             let dy = (state.pointer_loc.y - start_pointer.y) as i32;
-            let new_loc: Point<i32, Logical> = (
-                start_loc.x + dx,
-                (start_loc.y + dy).max(TOP_BAR_H + TITLEBAR_H),
-            )
-                .into();
+            let new_loc: Point<i32, Logical> =
+                (start_loc.x + dx, (start_loc.y + dy).max(min_top)).into();
             if let Some(meta) = state.window_meta.get_mut(&win_id) {
                 meta.float_geo.loc = new_loc;
                 meta.mapped_geo.loc = new_loc;
@@ -671,7 +1059,9 @@ fn handle_pointer_move_common(state: &mut KarsaState, time: u32) {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    log::info!("Memulai karsa-compositor (KarsaDE Wayland/Smithay)...");
+    log::info!("Memulai karsa-compositor (KarsaDE Plasma Wayland/Smithay)...");
+
+    start_user_audio_stack_best_effort();
 
     let config = KarsaConfig::load();
     let (mut session, session_notifier) = LibSeatSession::new()?;
@@ -727,7 +1117,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut space = Space::default();
     space.map_output(&output, (0, 0));
 
+    let (async_tx, async_rx) = mpsc::channel();
     let workspaces = init_workspaces(config.default_layout, config.master_ratio);
+    let init_brightness = config.brightness_pct;
+
     let mut state = KarsaState {
         display_handle: dh.clone(),
         loop_handle: loop_handle.clone(),
@@ -752,14 +1145,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         grab: GrabState::None,
         super_pressed: false,
         super_used_chord: false,
+        locked: false,
+        lock_password: String::new(),
+        lock_error: None,
         config,
         config_watcher: ConfigWatcher::new(),
+        async_tx: async_tx.clone(),
+        async_rx,
         needs_redraw: true,
         should_quit: false,
-        shell: ShellUi::new(),
+        shell: ShellUi::new(init_brightness),
     };
 
-    // Wayland listening socket
     let listening_socket = ListeningSocketSource::new_auto()?;
     let socket_name = listening_socket.socket_name().to_os_string();
     std::env::set_var("WAYLAND_DISPLAY", &socket_name);
@@ -771,7 +1168,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .insert_client(client_stream, Arc::new(KarsaClientData::default()));
     })?;
 
-    // Display fd source
     let display_source = Generic::new(display, Interest::READ, TriggerMode::Level);
     loop_handle.insert_source(display_source, |_, disp, st| {
         unsafe {
@@ -780,10 +1176,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(PostAction::Continue)
     })?;
 
-    // Libseat session events
     loop_handle.insert_source(session_notifier, |_, _, _| {})?;
 
-    // Libinput backend
     let mut libinput_ctx = Libinput::new_with_udev(LibinputSessionInterface::from(session.clone()));
     libinput_ctx
         .udev_assign_seat(&seat_name)
@@ -793,7 +1187,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         handle_input_event(st, event);
     })?;
 
-    // Udev hotplug (handles VMware dynamic screen resizing!)
     let udev_backend = UdevBackend::new(&seat_name)?;
     let mut renderer = PixmanRenderer::new()?;
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
@@ -806,24 +1199,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
 
-    // Periodic frame pacing & telemetry timer (~30fps / immediate wake)
     loop_handle.insert_source(
         Timer::from_duration(Duration::from_millis(33)),
         |_, _, st| {
+            let mut changed = false;
+            while let Ok(msg) = st.async_rx.try_recv() {
+                changed = true;
+                match msg {
+                    AsyncShellUpdate::NetworkOverview(ov) => st.shell.net_ov = ov,
+                    AsyncShellUpdate::WifiScan(nets, msg) => {
+                        st.shell.wifi_list = nets;
+                        st.shell.wifi_status = msg;
+                    }
+                    AsyncShellUpdate::Bluetooth(bt) => st.shell.bt_state = bt,
+                    AsyncShellUpdate::Audio(aud) => st.shell.audio_state = aud,
+                    AsyncShellUpdate::Power(pwr) => st.shell.power_state = pwr,
+                    AsyncShellUpdate::ActionToast {
+                        category,
+                        title,
+                        body,
+                    } => st.shell.push_toast(&category, &title, &body),
+                }
+            }
             if let Some(new_cfg) = st.config_watcher.poll() {
                 st.config = new_cfg;
                 st.workspaces[st.active_ws].master_ratio = st.config.master_ratio;
                 st.relayout_active_workspace();
-                st.needs_redraw = true;
+                changed = true;
             }
             if st.shell.update_telemetry() {
+                changed = true;
+            }
+            if changed {
                 st.needs_redraw = true;
             }
             TimeoutAction::ToDuration(Duration::from_millis(33))
         },
     )?;
 
-    // Launch welcome terminal once compositor loop is ready
+    refresh_tray_async(async_tx, state.config.brightness_pct);
+    state.shell.push_toast(
+        "system",
+        "Selamat Datang di KarsaDE",
+        "Desktop Plasma Rust aktif. Klik ikon [✦] atau tekan Super.",
+    );
     state.spawn_app("/usr/local/bin/karsa-term", &[]);
 
     while !state.should_quit {

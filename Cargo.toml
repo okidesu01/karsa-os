@@ -10,6 +10,8 @@ members = [
     "crates/karsa-term",
     "crates/karsa-files",
     "crates/karsa-settings",
+    "crates/karsa-monitor",
+    "crates/karsa-editor",
 ]
 
 [workspace.package]

@@ -1,0 +1,11 @@
+[package]
+name = "karsa-editor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+karsa-core = { workspace = true }
+karsa-ui = { workspace = true }
+karsa-client = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }

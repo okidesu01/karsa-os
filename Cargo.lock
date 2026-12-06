@@ -581,6 +581,7 @@ dependencies = [
 name = "karsa-core"
 version = "1.0.0"
 dependencies = [
+ "libc",
  "serde",
  "toml",
 ]
@@ -609,7 +610,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "karsa-editor"
+version = "1.0.0"
+dependencies = [
+ "env_logger",
+ "karsa-client",
+ "karsa-core",
+ "karsa-ui",
+ "log",
+]
+
+[[package]]
 name = "karsa-files"
+version = "1.0.0"
+dependencies = [
+ "env_logger",
+ "karsa-client",
+ "karsa-core",
+ "karsa-ui",
+ "log",
+]
+
+[[package]]
+name = "karsa-monitor"
 version = "1.0.0"
 dependencies = [
  "env_logger",

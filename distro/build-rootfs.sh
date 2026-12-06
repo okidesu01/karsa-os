@@ -67,6 +67,25 @@ chroot "${CHROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-in
     open-vm-tools-desktop \
     pciutils \
     network-manager \
+    wpasupplicant \
+    dnsmasq-base \
+    iptables \
+    rfkill \
+    wireless-tools \
+    iw \
+    bluez \
+    pipewire \
+    pipewire-pulse \
+    wireplumber \
+    pipewire-alsa \
+    alsa-utils \
+    pulseaudio-utils \
+    libpam-modules \
+    tzdata \
+    firmware-linux-free \
+    firmware-iwlwifi \
+    firmware-realtek \
+    firmware-atheros \
     iproute2 \
     iputils-ping \
     curl \
@@ -104,8 +123,11 @@ EOF
 sed -i 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' "${CHROOT}/etc/locale.gen" || true
 echo "en_US.UTF-8 UTF-8" >> "${CHROOT}/etc/locale.gen"
 chroot "${CHROOT}" locale-gen || true
+ln -sf /usr/share/zoneinfo/Asia/Jakarta "${CHROOT}/etc/localtime"
+echo "Asia/Jakarta" > "${CHROOT}/etc/timezone"
 
 chroot "${CHROOT}" useradd -m -s /bin/bash -G sudo,video,render,input,audio,netdev,plugdev karsa || true
+chroot "${CHROOT}" usermod -aG bluetooth karsa || true
 echo "karsa:karsa" | chroot "${CHROOT}" chpasswd
 echo "root:karsa" | chroot "${CHROOT}" chpasswd
 echo "karsa ALL=(ALL) NOPASSWD:ALL" > "${CHROOT}/etc/sudoers.d/karsa"
@@ -185,11 +207,12 @@ mkdir -p "${CHROOT}/etc/systemd/system/multi-user.target.wants"
 ln -sf /etc/systemd/system/karsa-dm.service "${CHROOT}/etc/systemd/system/multi-user.target.wants/karsa-dm.service"
 ln -sf /lib/systemd/system/seatd.service "${CHROOT}/etc/systemd/system/multi-user.target.wants/seatd.service"
 ln -sf /lib/systemd/system/NetworkManager.service "${CHROOT}/etc/systemd/system/multi-user.target.wants/NetworkManager.service"
+ln -sf /lib/systemd/system/bluetooth.service "${CHROOT}/etc/systemd/system/multi-user.target.wants/bluetooth.service"
 ln -sf /lib/systemd/system/open-vm-tools.service "${CHROOT}/etc/systemd/system/multi-user.target.wants/open-vm-tools.service"
 
 echo "[4/7] Installing KarsaDE Rust binaries & verifying dynamic libraries..."
 BIN_DIR="${WORKSPACE}/target/release"
-for bin in karsa-dm karsa-compositor karsa-term karsa-files karsa-settings; do
+for bin in karsa-dm karsa-compositor karsa-term karsa-files karsa-settings karsa-monitor karsa-editor; do
     cp -v "${BIN_DIR}/${bin}" "${CHROOT}/usr/local/bin/${bin}"
     chmod 0755 "${CHROOT}/usr/local/bin/${bin}"
 done

@@ -182,10 +182,10 @@ impl KarsaFilesApp {
             self.status_msg = format!("Membuka {}", self.cwd.display());
         } else {
             let path_str = entry.path.to_string_lossy().to_string();
-            let _ = Command::new("/usr/local/bin/karsa-term")
-                .args(["-e", "nano", &path_str])
+            let _ = Command::new("/usr/local/bin/karsa-editor")
+                .arg(&path_str)
                 .spawn();
-            self.status_msg = format!("Membuka {} di editor nano", entry.name);
+            self.status_msg = format!("Membuka {} di Karsa Editor", entry.name);
         }
     }
 

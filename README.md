@@ -1,49 +1,40 @@
-# KarsaOS 1.0 ("Nusantara")
+# KarsaOS 1.0 ("Nusantara") — KarsaDE Plasma 2.0
 
-Distro Linux pribadi berbasis **Debian 12 (Bookworm)** dengan **KarsaDE**, sebuah Desktop Environment Wayland lengkap yang ditulis dari nol menggunakan **Rust**.
+Distro Linux pribadi berbasis **Debian 12 (Bookworm)** dengan **KarsaDE Plasma 2.0**, sebuah Desktop Environment Wayland bergaya KDE Plasma lengkap yang ditulis dari nol menggunakan **Rust** (11 crate, tanpa dependency GUI pihak ketiga).
 
-## Arsitektur Sistem
+## Fitur Lengkap KarsaDE Plasma 2.0
 
-- **Basis OS**: Debian 12 Bookworm (`amd64`), `systemd`, `seatd`, `open-vm-tools`, `NetworkManager`, kernel `linux-image-amd64` + `vmwgfx`.
-- **Komponen KarsaDE (100% Rust)**:
-  - `karsa-core`: Konfigurasi live (`~/.config/karsa/theme.toml`), 4 preset tema, dan telemetri CPU/RAM/VM.
-  - `karsa-ui`: Toolkit grafis 2D vektor dari nol (`tiny-skia` + `fontdue` + ikon vektor bawaan).
-  - `karsa-drm`: Scanout DRM/KMS *double-buffered* Dumb Buffer dengan `dirty_framebuffer` khusus kestabilan `vmwgfx` di VMware.
-  - `karsa-dm`: Display Manager / Layar Login grafis dengan autentikasi `/etc/shadow` (`libcrypt`) dan transisi sesi `seatd` yang bersih.
-  - `karsa-compositor`: Wayland compositor (`Smithay 0.7` + `PixmanRenderer` + `LibSeatSession` + `libinput`) dengan Hybrid Tiling/Floating WM, 4 workspace, Top Bar, Floating Dock, dan **Karsa Command Center**.
-  - `karsa-term`: Emulator terminal PTY berbasis `vte` dengan *scrollback* 2000 baris dan warna 24-bit.
-  - `karsa-files`: Pengelola berkas 3-kolom dengan bookmark, filter cepat, dan pratinjau berkas teks langsung.
-  - `karsa-settings`: Panel kontrol 4-tab untuk ganti tema *live*, atur gap/rasio tiling, input, dan info VMware.
+- **Plasma Panel Terpadu** (bisa di bawah/atas, mode *Floating Pill* atau *Docked*, tinggi 40–56px):
+  - **Kickoff Application Menu (`✦`)** dengan pencarian aplikasi, kalkulator cepat (`=`), dan eksekusi shell (`!`).
+  - **Quick Launchers** & **Live Task Manager** (klik untuk fokus/minimize/restore jendela).
+  - **Workspace Pager (`1..4`)** & tombol cepat **Hybrid WM (`⊞ Tile` ↔ `❐ Float`)**.
+  - **System Tray Interaktif**:
+    - **Wi-Fi & Hotspot (`nmcli`)**: toggle Wi-Fi, pindai SSID, hubung dengan sandi inline, serta aktifkan/matikan **Hotspot Wi-Fi Pribadi**.
+    - **Bluetooth (`bluez` / `bluetoothctl`)**: nyalakan radio, mode *Discoverable*, pindai, *pair & connect* perangkat.
+    - **Audio (`PipeWire` / `wpctl` / `pactl` / `amixer`)**: slider volume interaktif & mute instan.
+    - **Daya & Kecerahan**: slider kecerahan (hardware + software), **Night Light** filter hangat, profil daya, Kunci Layar, Reboot/Poweroff.
+    - **Pusat Notifikasi** + toast notifikasi melayang otomatis.
+    - **Jam & Kalender Bulanan Interaktif** + tombol **Show Desktop**.
+- **Plasmoid Widget Desktop**: kartu Jam Digital + grafik CPU/RAM/Jaringan langsung di wallpaper.
+- **Lock Screen Wayland**: kunci layar (`Super+Shift+L`) dengan verifikasi sandi `unix_chkpwd`.
+- **6 Tema Plasma** (*Breeze Midnight Cyan*, *Breeze Plasma Light*, *Nusantara Emerald*, *Solaris Amber*, *Sakura Crimson*, *Nord Frost*) + **4 Gaya Wallpaper Prosedural**.
+- **Aplikasi Rust Bawaan**:
+  - `karsa-settings`: **System Settings 10 Modul** (Wi-Fi, Hotspot, Bluetooth, Audio, Layar, Tema & Wallpaper, Panel & WM, Daya, Input & Zona Waktu, Tentang & Layanan).
+  - `karsa-term`: Terminal emulator PTY (`openpty` + `vte`, *scrollback* 2000 baris, 24-bit color).
+  - `karsa-files`: File manager 3-kolom dengan bookmark & pratinjau berkas teks.
+  - `karsa-editor`: Editor teks & kode bergaya Kate (`Ctrl+S` simpan, `Ctrl+N` baru, line numbers).
+  - `karsa-monitor`: System Monitor dengan grafik riwayat CPU/RAM real-time, disk usage, dan manajemen proses (`/proc` + Kill).
 
 ## Build Otomatis via GitHub Actions
 
-Workflow CI lengkap tersedia di `.github/workflows/build-karsa-os.yml`. Setiap kali kamu `git push` ke branch `main`/`master` (atau menjalankan **Run workflow** secara manual di tab **Actions**):
-
-1. Membangun image builder Debian 12 Bookworm (`distro/Dockerfile.builder`).
-2. Menjalankan `cargo test --workspace` dan kompilasi biner Rust rilis (`--release` dengan LTO & strip).
-3. Menjalankan `distro/build-rootfs.sh` (`debootstrap` Debian 12 + `open-vm-tools` + `seatd` + `grub-mkrescue`) untuk mencetak ISO hybrid BIOS + UEFI.
-4. Menjalankan uji boot otomatis QEMU (`UEFI` + `-vga vmware`) dan mengambil tangkapan layar boot.
-5. Mengumpulkan seluruh log ke:
-   - `errors.log` — daftar error atau status `[CLEAN] 0 error`
-   - `warnings.log` — ringkasan peringatan build
-   - `complete.log` — laporan lengkap + seluruh log per tahap (`01`–`05`)
-6. Mengunggah semua hasil ke:
-   - **Actions → Artifacts**: `karsa-os-logs`, `karsa-os-binaries-and-screenshots`, dan `karsa-os-iso`
-   - **GitHub Releases** (tag `latest-build` atau tag `v*`): `karsa-os-1.0-amd64.iso`, `SHA256SUMS.txt`, `complete.log`, `warnings.log`, `errors.log`, arsip biner KarsaDE, dan screenshot verifikasi QEMU.
-
-## Build Lokal (Opsional)
-
-```bash
-chmod +x distro/build-all.sh distro/build-rootfs.sh scripts/verify-iso-qemu.py scripts/collect-ci-logs.sh
-./distro/build-all.sh
-```
-
-Output ISO bootable BIOS + UEFI akan dihasilkan di `dist/karsa-os-1.0-amd64.iso`.
+Workflow CI lengkap tersedia di `.github/workflows/build-karsa-os.yml`. Setiap kali `git push` ke `main`/`master` (atau jalankan **Run workflow** di tab **Actions**):
+- Mengompilasi dan mengetes seluruh 11 crate Rust di Debian 12 Bookworm.
+- Membangun rootfs Debian 12 lengkap (`NetworkManager`, `wpasupplicant`, `dnsmasq-base`, `bluez`, `pipewire`, `wireplumber`, `open-vm-tools`, `seatd`) dan mencetak `karsa-os-1.0-amd64.iso` (Hybrid BIOS + UEFI).
+- Mengunggah `errors.log`, `warnings.log`, `complete.log`, log per tahap, 7 biner Rust, screenshot QEMU, `SHA256SUMS.txt`, dan file `.iso` ke **Actions Artifacts** dan **GitHub Releases**.
 
 ## Menjalankan di VMware
 
-- **Guest OS**: Linux -> **Debian 12.x 64-bit**
-- **RAM**: Minimal `2048 MB` (disarankan `4096 MB`), **CPU**: `2+ core`
-- **Firmware**: UEFI atau BIOS (ISO bersifat hybrid BIOS + UEFI)
-- **Display**: `Accelerate 3D graphics` boleh **dimatikan** (KarsaDE memakai software compositor Pixman yang langsung mulus di `vmwgfx`)
+- **Guest OS**: Linux → **Debian 12.x 64-bit** | **RAM**: `2048 MB+` | **CPU**: `2+ core` | **Firmware**: UEFI atau BIOS
+- **Display**: `Accelerate 3D graphics` boleh dimatikan (memakai Pixman software compositor yang stabil di `vmwgfx`)
 - **Login Default**: User `karsa`, Sandi `karsa`
+- **Catatan Wi-Fi/Hotspot/Bluetooth di VMware**: fitur terintegrasi penuh dengan `nmcli` & `bluetoothctl` — di VM standar tanpa USB Wi-Fi/BT passthrough, panel akan otomatis menampilkan status Ethernet virtual dan siap memakai Wi-Fi/Hotspot/Bluetooth begitu adapter USB Wi-Fi/Bluetooth di-passthrough ke VM atau diinstal di laptop fisik.

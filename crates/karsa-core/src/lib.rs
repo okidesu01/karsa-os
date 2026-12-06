@@ -1,5 +1,8 @@
+pub mod sysctl;
+
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,10 +19,34 @@ impl Default for LayoutMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelPosition {
+    Bottom,
+    Top,
+}
+
+impl Default for PanelPosition {
+    fn default() -> Self {
+        Self::Bottom
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct KarsaConfig {
     pub theme_preset: String,
+    pub wallpaper_style: String,
+    pub panel_position: PanelPosition,
+    pub panel_floating: bool,
+    pub panel_height: i32,
+    pub show_desktop_widgets: bool,
+    pub brightness_pct: u8,
+    pub night_light: bool,
+    pub power_profile: String,
+    pub hotspot_ssid: String,
+    pub hotspot_password: String,
+    pub hotspot_band: String,
     pub window_gap: i32,
     pub master_ratio: f32,
     pub default_layout: LayoutMode,
@@ -31,6 +58,17 @@ impl Default for KarsaConfig {
     fn default() -> Self {
         Self {
             theme_preset: "midnight_cyan".to_string(),
+            wallpaper_style: "geometric".to_string(),
+            panel_position: PanelPosition::Bottom,
+            panel_floating: true,
+            panel_height: 48,
+            show_desktop_widgets: true,
+            brightness_pct: 100,
+            night_light: false,
+            power_profile: "balanced".to_string(),
+            hotspot_ssid: "KarsaOS-Hotspot".to_string(),
+            hotspot_password: "karsaos123".to_string(),
+            hotspot_band: "bg".to_string(),
             window_gap: 10,
             master_ratio: 0.55,
             default_layout: LayoutMode::Tiling,
@@ -58,6 +96,29 @@ impl KarsaConfig {
     pub fn sanitized(mut self) -> Self {
         self.window_gap = self.window_gap.clamp(0, 40);
         self.master_ratio = self.master_ratio.clamp(0.30, 0.70);
+        self.panel_height = self.panel_height.clamp(40, 56);
+        self.brightness_pct = self.brightness_pct.clamp(25, 100);
+        if !matches!(
+            self.wallpaper_style.as_str(),
+            "geometric" | "aurora" | "horizon" | "waves"
+        ) {
+            self.wallpaper_style = "geometric".to_string();
+        }
+        if !matches!(
+            self.power_profile.as_str(),
+            "balanced" | "powersaver" | "performance"
+        ) {
+            self.power_profile = "balanced".to_string();
+        }
+        if self.hotspot_band != "a" {
+            self.hotspot_band = "bg".to_string();
+        }
+        if self.hotspot_ssid.trim().is_empty() {
+            self.hotspot_ssid = "KarsaOS-Hotspot".to_string();
+        }
+        if self.hotspot_password.len() < 8 {
+            self.hotspot_password = "karsaos123".to_string();
+        }
         if self.kb_layout != "id" {
             self.kb_layout = "us".to_string();
         }
@@ -93,6 +154,7 @@ impl KarsaConfig {
 pub struct ThemePalette {
     pub id: &'static str,
     pub label: &'static str,
+    pub is_light: bool,
     pub bg_base: [u8; 4],
     pub bg_surface: [u8; 4],
     pub bg_elevated: [u8; 4],
@@ -114,6 +176,15 @@ impl ThemePalette {
         "nusantara_emerald",
         "solaris_amber",
         "sakura_crimson",
+        "breeze_light",
+        "nord_frost",
+    ];
+
+    pub const WALLPAPER_STYLES: &'static [(&'static str, &'static str)] = &[
+        ("geometric", "Geometrik Karsa"),
+        ("aurora", "Aurora Plasma"),
+        ("horizon", "Horizon Gelap"),
+        ("waves", "Gelombang Sinyal"),
     ];
 
     pub fn from_preset(id: &str) -> Self {
@@ -121,6 +192,7 @@ impl ThemePalette {
             "nusantara_emerald" => Self {
                 id: "nusantara_emerald",
                 label: "Nusantara Emerald",
+                is_light: false,
                 bg_base: [10, 18, 17, 255],
                 bg_surface: [16, 28, 26, 245],
                 bg_elevated: [24, 42, 38, 250],
@@ -138,6 +210,7 @@ impl ThemePalette {
             "solaris_amber" => Self {
                 id: "solaris_amber",
                 label: "Solaris Amber",
+                is_light: false,
                 bg_base: [17, 14, 12, 255],
                 bg_surface: [28, 23, 19, 245],
                 bg_elevated: [42, 34, 28, 250],
@@ -155,6 +228,7 @@ impl ThemePalette {
             "sakura_crimson" => Self {
                 id: "sakura_crimson",
                 label: "Sakura Crimson",
+                is_light: false,
                 bg_base: [16, 12, 18, 255],
                 bg_surface: [26, 20, 30, 245],
                 bg_elevated: [39, 29, 45, 250],
@@ -169,9 +243,46 @@ impl ThemePalette {
                 wallpaper_top: [20, 12, 26, 255],
                 wallpaper_bottom: [52, 18, 38, 255],
             },
+            "breeze_light" => Self {
+                id: "breeze_light",
+                label: "Breeze Plasma Light",
+                is_light: true,
+                bg_base: [239, 242, 247, 255],
+                bg_surface: [250, 251, 253, 246],
+                bg_elevated: [226, 232, 240, 250],
+                border_subtle: [194, 205, 220, 255],
+                fg_primary: [28, 36, 48, 255],
+                fg_muted: [94, 108, 128, 255],
+                accent: [29, 153, 243, 255],
+                accent_glow: [56, 189, 248, 255],
+                danger: [220, 38, 38, 255],
+                warning: [217, 119, 6, 255],
+                success: [22, 163, 74, 255],
+                wallpaper_top: [214, 232, 248, 255],
+                wallpaper_bottom: [168, 204, 238, 255],
+            },
+            "nord_frost" => Self {
+                id: "nord_frost",
+                label: "Nord Frost Plasma",
+                is_light: false,
+                bg_base: [46, 52, 64, 255],
+                bg_surface: [59, 66, 82, 245],
+                bg_elevated: [67, 76, 94, 250],
+                border_subtle: [92, 106, 130, 255],
+                fg_primary: [236, 239, 244, 255],
+                fg_muted: [176, 188, 206, 255],
+                accent: [136, 192, 208, 255],
+                accent_glow: [143, 188, 187, 255],
+                danger: [191, 97, 106, 255],
+                warning: [235, 203, 139, 255],
+                success: [163, 190, 140, 255],
+                wallpaper_top: [38, 44, 56, 255],
+                wallpaper_bottom: [64, 84, 110, 255],
+            },
             _ => Self {
                 id: "midnight_cyan",
-                label: "Midnight Cyan",
+                label: "Breeze Midnight Cyan",
+                is_light: false,
                 bg_base: [11, 15, 23, 255],
                 bg_surface: [17, 24, 38, 245],
                 bg_elevated: [26, 36, 56, 250],
@@ -186,6 +297,14 @@ impl ThemePalette {
                 wallpaper_top: [9, 14, 28, 255],
                 wallpaper_bottom: [14, 38, 62, 255],
             },
+        }
+    }
+
+    pub fn contrast_on_accent(&self) -> [u8; 4] {
+        if self.is_light {
+            [255, 255, 255, 255]
+        } else {
+            [10, 14, 20, 255]
         }
     }
 }
@@ -227,6 +346,72 @@ impl Default for ConfigWatcher {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct NotificationItem {
+    pub id: u64,
+    pub category: String,
+    pub title: String,
+    pub body: String,
+    pub time_str: String,
+}
+
+pub fn notify_log_path() -> PathBuf {
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
+        if !rt.is_empty() {
+            return PathBuf::from(rt).join("karsa-notify.log");
+        }
+    }
+    PathBuf::from("/tmp/karsa-notify.log")
+}
+
+pub fn push_notification(category: &str, title: &str, body: &str) {
+    let (h, m, _, _) = local_time_hms();
+    let time_str = format!("{h:02}:{m:02}");
+    let clean = |s: &str| s.replace(['\n', '\r', '|'], " ");
+    let line = format!(
+        "{}|{}|{}|{}\n",
+        time_str,
+        clean(category),
+        clean(title),
+        clean(body)
+    );
+    if let Ok(mut f) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(notify_log_path())
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+pub fn read_notifications_since(last_line: usize) -> (usize, Vec<NotificationItem>) {
+    let Ok(text) = fs::read_to_string(notify_log_path()) else {
+        return (last_line, Vec::new());
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= last_line {
+        return (lines.len(), Vec::new());
+    }
+    let mut out = Vec::new();
+    for (idx, line) in lines.iter().enumerate().skip(last_line) {
+        let parts: Vec<&str> = line.splitn(4, '|').collect();
+        if parts.len() == 4 {
+            out.push(NotificationItem {
+                id: idx as u64 + 1,
+                time_str: parts[0].to_string(),
+                category: parts[1].to_string(),
+                title: parts[2].to_string(),
+                body: parts[3].to_string(),
+            });
+        }
+    }
+    (lines.len(), out)
+}
+
+pub fn clear_notifications() {
+    let _ = fs::write(notify_log_path(), "");
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CpuSample {
     pub idle: u64,
@@ -240,7 +425,10 @@ pub fn read_cpu_sample() -> Option<CpuSample> {
 
 pub fn parse_cpu_sample(proc_stat: &str) -> Option<CpuSample> {
     let line = proc_stat.lines().find(|l| l.starts_with("cpu "))?;
-    let mut nums = line.split_whitespace().skip(1).filter_map(|s| s.parse::<u64>().ok());
+    let mut nums = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<u64>().ok());
     let user = nums.next()?;
     let nice = nums.next()?;
     let system = nums.next()?;
@@ -367,8 +555,85 @@ pub fn local_time_hms() -> (u32, u32, u32, String) {
         let wday = day_names.get(tm.tm_wday as usize).copied().unwrap_or("Sen");
         let mon = mon_names.get(tm.tm_mon as usize).copied().unwrap_or("Jan");
         let date_str = format!("{wday}, {:02} {mon} {}", tm.tm_mday, tm.tm_year + 1900);
-        (tm.tm_hour as u32, tm.tm_min as u32, tm.tm_sec as u32, date_str)
+        (
+            tm.tm_hour as u32,
+            tm.tm_min as u32,
+            tm.tm_sec as u32,
+            date_str,
+        )
     }
+}
+
+pub fn local_date_parts() -> (i32, u32, u32) {
+    unsafe {
+        let now = libc_time_now();
+        let mut tm = std::mem::zeroed::<Tm>();
+        localtime_r(&now, &mut tm);
+        (
+            tm.tm_year + 1900,
+            (tm.tm_mon + 1).max(1) as u32,
+            tm.tm_mday.max(1) as u32,
+        )
+    }
+}
+
+pub fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+pub fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
+    }
+}
+
+/// Sakamoto's algorithm: returns 0 = Sunday, 1 = Monday, ..., 6 = Saturday.
+pub fn weekday_sun0(year: i32, month: u32, day: u32) -> u32 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let mut y = year;
+    if month < 3 {
+        y -= 1;
+    }
+    let m_idx = (month.clamp(1, 12) - 1) as usize;
+    let w = (y + y / 4 - y / 100 + y / 400 + T[m_idx] + day as i32) % 7;
+    w.rem_euclid(7) as u32
+}
+
+pub fn month_name_id(month: u32) -> &'static str {
+    match month {
+        1 => "Januari",
+        2 => "Februari",
+        3 => "Maret",
+        4 => "April",
+        5 => "Mei",
+        6 => "Juni",
+        7 => "Juli",
+        8 => "Agustus",
+        9 => "September",
+        10 => "Oktober",
+        11 => "November",
+        12 => "Desember",
+        _ => "Bulan",
+    }
+}
+
+/// Returns `(year, month, days_in_month, first_weekday_sun0, today_day_or_0)`.
+pub fn local_calendar_month(year: i32, month: u32) -> (i32, u32, u32, u32, u32) {
+    let m = month.clamp(1, 12);
+    let dim = days_in_month(year, m);
+    let first = weekday_sun0(year, m, 1);
+    let (ty, tm, td) = local_date_parts();
+    let today = if ty == year && tm == m { td } else { 0 };
+    (year, m, dim, first, today)
 }
 
 #[repr(C)]
@@ -402,7 +667,18 @@ mod tests {
     #[test]
     fn test_config_roundtrip() {
         let cfg = KarsaConfig {
-            theme_preset: "nusantara_emerald".to_string(),
+            theme_preset: "breeze_light".to_string(),
+            wallpaper_style: "aurora".to_string(),
+            panel_position: PanelPosition::Top,
+            panel_floating: false,
+            panel_height: 52,
+            show_desktop_widgets: false,
+            brightness_pct: 80,
+            night_light: true,
+            power_profile: "performance".to_string(),
+            hotspot_ssid: "MyHotspot".to_string(),
+            hotspot_password: "secretpassword".to_string(),
+            hotspot_band: "a".to_string(),
             window_gap: 14,
             master_ratio: 0.60,
             default_layout: LayoutMode::Floating,
@@ -420,13 +696,15 @@ mod tests {
             let p = ThemePalette::from_preset(id);
             assert_eq!(p.id, *id);
         }
+        assert!(ThemePalette::from_preset("breeze_light").is_light);
         let fallback = ThemePalette::from_preset("nonexistent");
         assert_eq!(fallback.id, "midnight_cyan");
     }
 
     #[test]
     fn test_parse_meminfo_and_cpu() {
-        let mem = "MemTotal:       4096000 kB\nMemFree:        1000000 kB\nMemAvailable:   2048000 kB\n";
+        let mem =
+            "MemTotal:       4096000 kB\nMemFree:        1000000 kB\nMemAvailable:   2048000 kB\n";
         assert_eq!(parse_meminfo_mib(mem), (2000, 4000));
 
         let stat1 = "cpu  100 0 50 850 0 0 0 0 0 0\n";
@@ -435,5 +713,15 @@ mod tests {
         let s2 = parse_cpu_sample(stat2).unwrap();
         let pct = cpu_usage_percent(s1, s2);
         assert!((pct - 66.6666).abs() < 0.2);
+    }
+
+    #[test]
+    fn test_calendar_math() {
+        // 2024-02 is a leap year (29 days), starts on Thursday (4)
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(weekday_sun0(2024, 2, 1), 4);
+        // 2026-12 has 31 days, Dec 1 2026 is Tuesday (2)
+        assert_eq!(days_in_month(2026, 12), 31);
+        assert_eq!(weekday_sun0(2026, 12, 1), 2);
     }
 }

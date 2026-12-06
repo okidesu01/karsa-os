@@ -92,11 +92,11 @@ jobs:
             2>&1 | tee artifacts/logs/03-cargo-build.log || status=$?
           echo "03-cargo-build: exit=${status}" >> artifacts/logs/stage-status.txt
           if [ "${status}" -eq 0 ]; then
-            for b in karsa-dm karsa-compositor karsa-term karsa-files karsa-settings; do
+            for b in karsa-dm karsa-compositor karsa-term karsa-files karsa-settings karsa-monitor karsa-editor; do
               cp -v "target/release/${b}" "artifacts/binaries/${b}"
             done
             tar -I 'zstd -19' -cf artifacts/binaries/karsa-de-binaries-bookworm-amd64.tar.zst \
-              -C artifacts/binaries karsa-dm karsa-compositor karsa-term karsa-files karsa-settings
+              -C artifacts/binaries karsa-dm karsa-compositor karsa-term karsa-files karsa-settings karsa-monitor karsa-editor
           fi
           exit "${status}"
 
