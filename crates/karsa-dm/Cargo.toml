@@ -1,0 +1,14 @@
+[package]
+name = "karsa-dm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+karsa-core = { workspace = true }
+karsa-ui = { workspace = true }
+karsa-drm = { workspace = true }
+input = { workspace = true }
+xkbcommon = { workspace = true }
+libc = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }

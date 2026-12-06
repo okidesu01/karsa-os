@@ -1,0 +1,10 @@
+[package]
+name = "karsa-client"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+karsa-core = { workspace = true }
+karsa-ui = { workspace = true }
+smithay-client-toolkit = { workspace = true }
+log = { workspace = true }

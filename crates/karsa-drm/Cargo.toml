@@ -1,0 +1,9 @@
+[package]
+name = "karsa-drm"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+drm = { workspace = true }
+rustix = { workspace = true }
+log = { workspace = true }

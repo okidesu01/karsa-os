@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/karsa-core",
+    "crates/karsa-ui",
+    "crates/karsa-drm",
+    "crates/karsa-client",
+    "crates/karsa-dm",
+    "crates/karsa-compositor",
+    "crates/karsa-term",
+    "crates/karsa-files",
+    "crates/karsa-settings",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+
+[workspace.dependencies]
+karsa-core = { path = "crates/karsa-core" }
+karsa-ui = { path = "crates/karsa-ui" }
+karsa-drm = { path = "crates/karsa-drm" }
+karsa-client = { path = "crates/karsa-client" }
+
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+tiny-skia = "0.11"
+fontdue = "0.9"
+libc = "0.2"
+rustix = { version = "1.0", features = ["fs", "process", "termios"] }
+drm = "0.14"
+input = "0.9"
+xkbcommon = "0.8"
+smithay = { version = "0.7", default-features = false, features = [
+    "wayland_frontend",
+    "desktop",
+    "backend_drm",
+    "backend_udev",
+    "backend_libinput",
+    "backend_session_libseat",
+    "renderer_pixman",
+] }
+smithay-client-toolkit = "0.21"
+vte = "0.15"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1

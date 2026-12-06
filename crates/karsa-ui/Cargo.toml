@@ -1,0 +1,9 @@
+[package]
+name = "karsa-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+karsa-core = { workspace = true }
+tiny-skia = { workspace = true }
+fontdue = { workspace = true }

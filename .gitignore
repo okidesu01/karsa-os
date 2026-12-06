@@ -1,0 +1,30 @@
+# Rust build outputs (Cargo.lock sengaja tetap di-track untuk build CI reproducible)
+/target/
+**/target/
+**/*.rs.bk
+
+# Output build ISO & rootfs sementara
+/dist/
+/build/
+/artifacts/
+/logs/
+/.cargo-cache/
+
+# File image, bytecode & log mentah
+*.iso
+*.squashfs
+*.img
+*.ppm
+*.log
+*.tmp
+__pycache__/
+*.py[cod]
+
+# Editor & OS
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/

@@ -1,0 +1,13 @@
+[package]
+name = "karsa-term"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+karsa-core = { workspace = true }
+karsa-ui = { workspace = true }
+karsa-client = { workspace = true }
+vte = { workspace = true }
+libc = { workspace = true }
+log = { workspace = true }
+env_logger = { workspace = true }

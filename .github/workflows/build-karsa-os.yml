@@ -1,0 +1,243 @@
+name: Build KarsaOS 1.0 ISO (Debian 12 + Rust KarsaDE)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      run_qemu_test:
+        description: "Jalankan tes boot ISO otomatis di QEMU (UEFI + VMware SVGA)"
+        type: boolean
+        default: true
+      publish_release:
+        description: "Upload ISO, log (errors/warnings/complete), dan biner ke GitHub Releases"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-iso:
+    name: Build & Verify KarsaOS 1.0 ISO
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Free Runner Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Cache Cargo Registry & Git Dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            .cargo-cache/registry
+            .cargo-cache/git
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Prepare Workspace & Artifact Directories
+        run: |
+          mkdir -p .cargo-cache/registry .cargo-cache/git
+          mkdir -p artifacts/logs artifacts/iso artifacts/binaries artifacts/screenshots
+          : > artifacts/logs/stage-status.txt
+
+      - name: Stage 1 — Build Debian 12 Bookworm Builder Docker Image
+        run: |
+          set -o pipefail
+          status=0
+          docker build --network=host -t karsa-builder:bookworm -f distro/Dockerfile.builder distro \
+            2>&1 | tee artifacts/logs/01-docker-builder.log || status=$?
+          echo "01-docker-builder: exit=${status}" >> artifacts/logs/stage-status.txt
+          exit "${status}"
+
+      - name: Stage 2 — Run Rust Workspace Unit Tests
+        run: |
+          set -o pipefail
+          status=0
+          docker run --rm --network=host \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/.cargo-cache/registry:/usr/local/cargo/registry" \
+            -v "${GITHUB_WORKSPACE}/.cargo-cache/git:/usr/local/cargo/git" \
+            karsa-builder:bookworm \
+            cargo test --workspace \
+            2>&1 | tee artifacts/logs/02-cargo-test.log || status=$?
+          echo "02-cargo-test: exit=${status}" >> artifacts/logs/stage-status.txt
+          exit "${status}"
+
+      - name: Stage 3 — Compile Stripped Release Binaries (Debian 12 ABI)
+        run: |
+          set -o pipefail
+          status=0
+          docker run --rm --network=host \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v "${GITHUB_WORKSPACE}/.cargo-cache/registry:/usr/local/cargo/registry" \
+            -v "${GITHUB_WORKSPACE}/.cargo-cache/git:/usr/local/cargo/git" \
+            karsa-builder:bookworm \
+            bash -c "cargo build --release --workspace && rm -rf /workspace/target/debug" \
+            2>&1 | tee artifacts/logs/03-cargo-build.log || status=$?
+          echo "03-cargo-build: exit=${status}" >> artifacts/logs/stage-status.txt
+          if [ "${status}" -eq 0 ]; then
+            for b in karsa-dm karsa-compositor karsa-term karsa-files karsa-settings; do
+              cp -v "target/release/${b}" "artifacts/binaries/${b}"
+            done
+            tar -I 'zstd -19' -cf artifacts/binaries/karsa-de-binaries-bookworm-amd64.tar.zst \
+              -C artifacts/binaries karsa-dm karsa-compositor karsa-term karsa-files karsa-settings
+          fi
+          exit "${status}"
+
+      - name: Stage 4 — Build Debian 12 Rootfs & Hybrid BIOS/UEFI VMware ISO
+        run: |
+          set -o pipefail
+          status=0
+          docker run --rm --privileged --network=host \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            karsa-builder:bookworm \
+            bash /workspace/distro/build-rootfs.sh \
+            2>&1 | tee artifacts/logs/04-rootfs-iso.log || status=$?
+          echo "04-rootfs-iso: exit=${status}" >> artifacts/logs/stage-status.txt
+          if [ "${status}" -eq 0 ] && [ -f dist/karsa-os-1.0-amd64.iso ]; then
+            cp -v dist/karsa-os-1.0-amd64.iso artifacts/iso/karsa-os-1.0-amd64.iso
+            (cd artifacts/iso && sha256sum karsa-os-1.0-amd64.iso > SHA256SUMS.txt)
+            cat artifacts/iso/SHA256SUMS.txt
+          fi
+          exit "${status}"
+
+      - name: Stage 5 — Verify ISO Boot in QEMU (UEFI + VMware SVGA)
+        if: ${{ success() && inputs.run_qemu_test != false }}
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          status=0
+          {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+            if [ -e /dev/kvm ]; then
+              sudo chmod 666 /dev/kvm || true
+            fi
+            python3 scripts/verify-iso-qemu.py artifacts/screenshots
+          } 2>&1 | tee artifacts/logs/05-qemu-verify.log || status=$?
+          echo "05-qemu-verify: exit=${status}" >> artifacts/logs/stage-status.txt
+          exit "${status}"
+
+      - name: Stage 6 — Collect Logs (errors.log, warnings.log, complete.log)
+        if: always()
+        run: |
+          bash scripts/collect-ci-logs.sh artifacts/logs artifacts
+          {
+            echo "## KarsaOS 1.0 (Nusantara) — Build Summary"
+            echo ""
+            echo "### Status Tahapan"
+            echo '```'
+            cat artifacts/logs/stage-status.txt 2>/dev/null || true
+            echo '```'
+            if [ -f artifacts/iso/SHA256SUMS.txt ]; then
+              echo ""
+              echo "### File ISO & SHA256"
+              echo '```'
+              ls -lh artifacts/iso/karsa-os-1.0-amd64.iso
+              cat artifacts/iso/SHA256SUMS.txt
+              echo '```'
+            fi
+            echo ""
+            echo "### Ringkasan Error & Warning"
+            echo '```'
+            head -n 30 artifacts/logs/errors.log || true
+            echo "---"
+            head -n 20 artifacts/logs/warnings.log || true
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Build Logs (errors.log, warnings.log, complete.log)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: karsa-os-logs
+          path: artifacts/logs/
+          retention-days: 30
+
+      - name: Upload KarsaDE Binaries & QEMU Screenshots
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: karsa-os-binaries-and-screenshots
+          path: |
+            artifacts/binaries/
+            artifacts/screenshots/
+            artifacts/iso/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Upload Bootable VMware ISO Artifact
+        if: success()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: karsa-os-iso
+          path: |
+            artifacts/iso/karsa-os-1.0-amd64.iso
+            artifacts/iso/SHA256SUMS.txt
+          compression-level: 0
+          retention-days: 14
+
+      - name: Publish ISO, Logs & Binaries to GitHub Releases
+        if: ${{ success() && github.event_name != 'pull_request' && inputs.publish_release != false }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF_NAME}" == v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="latest-build"
+          fi
+
+          NOTES_FILE="artifacts/release-notes.md"
+          {
+            echo '## KarsaOS 1.0 (Nusantara) — Debian 12 + Rust Wayland DE (`KarsaDE`)'
+            echo ""
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
+            echo "- **Login Default**: user \`karsa\` / sandi \`karsa\`"
+            echo "- **Target**: VMware Workstation / Player / Fusion (UEFI & BIOS Hybrid ISO)"
+            echo ""
+            echo "### SHA256 Checksum"
+            echo '```'
+            cat artifacts/iso/SHA256SUMS.txt
+            echo '```'
+          } > "${NOTES_FILE}"
+
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --title "KarsaOS 1.0 (Nusantara) — ${TAG}" \
+              --notes-file "${NOTES_FILE}"
+          else
+            gh release edit "${TAG}" --notes-file "${NOTES_FILE}"
+          fi
+
+          FILES=(
+            artifacts/iso/karsa-os-1.0-amd64.iso
+            artifacts/iso/SHA256SUMS.txt
+            artifacts/logs/complete.log
+            artifacts/logs/warnings.log
+            artifacts/logs/errors.log
+            artifacts/binaries/karsa-de-binaries-bookworm-amd64.tar.zst
+          )
+          for img in artifacts/screenshots/*.png; do
+            if [ -f "${img}" ]; then
+              FILES+=("${img}")
+            fi
+          done
+
+          gh release upload "${TAG}" --clobber "${FILES[@]}"
