@@ -64,6 +64,32 @@ impl Default for AudioState {
 }
 
 #[derive(Debug, Clone)]
+pub struct MicState {
+    pub volume_pct: u8,
+    pub muted: bool,
+    pub source_name: String,
+    pub backend: String,
+}
+
+impl Default for MicState {
+    fn default() -> Self {
+        Self {
+            volume_pct: 80,
+            muted: false,
+            source_name: "Default Microphone".to_string(),
+            backend: "none".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioStreamInfo {
+    pub id: String,
+    pub app_name: String,
+    pub volume_pct: u8,
+}
+
+#[derive(Debug, Clone)]
 pub struct PowerState {
     pub battery_pct: Option<u8>,
     pub charging: bool,
@@ -85,6 +111,28 @@ pub struct ProcessInfo {
     pub name: String,
     pub state: String,
     pub rss_mib: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct DisplayProbeInfo {
+    pub connector: String,
+    pub current_mode: String,
+    pub modes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SystemAboutInfo {
+    pub os_name: String,
+    pub os_codename: String,
+    pub desktop_version: String,
+    pub wayland_session: String,
+    pub kernel: String,
+    pub hostname: String,
+    pub cpu_model: String,
+    pub cpu_cores: usize,
+    pub ram_total_mib: u64,
+    pub gpu_driver: String,
+    pub uptime_str: String,
 }
 
 fn run_cmd(prog: &str, args: &[&str]) -> Option<(bool, String, String)> {
@@ -187,17 +235,33 @@ pub fn get_network_overview() -> NetworkOverview {
     }
 
     if !ov.wifi_hw_present {
-        ov.note = "Adapter Wi-Fi fisik tidak terdeteksi (VM memakai Ethernet virtual)."
-            .to_string();
+        ov.note =
+            "Adapter Wi-Fi fisik tidak terdeteksi (VM memakai Ethernet virtual).".to_string();
     }
     ov
 }
 
 pub fn scan_wifi_networks(rescan: bool) -> (Vec<WifiNetwork>, String) {
     let args: &[&str] = if rescan {
-        &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes"]
+        &[
+            "-t",
+            "-f",
+            "IN-USE,SSID,SIGNAL,SECURITY",
+            "device",
+            "wifi",
+            "list",
+            "--rescan",
+            "yes",
+        ]
     } else {
-        &["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list"]
+        &[
+            "-t",
+            "-f",
+            "IN-USE,SSID,SIGNAL,SECURITY",
+            "device",
+            "wifi",
+            "list",
+        ]
     };
     let Some((ok, out, err)) = run_cmd("nmcli", args) else {
         return (Vec::new(), "nmcli tidak ditemukan.".to_string());
@@ -248,6 +312,54 @@ pub fn set_wifi_enabled(on: bool) -> Result<String, String> {
     }
 }
 
+pub fn set_airplane_mode(on: bool) -> Result<String, String> {
+    if on {
+        let _ = run_cmd("rfkill", &["block", "all"]);
+        let _ = set_wifi_enabled(false);
+        let _ = set_bluetooth_power(false);
+        Ok("Mode Pesawat aktif (Wi-Fi & Bluetooth dimatikan).".to_string())
+    } else {
+        let _ = run_cmd("rfkill", &["unblock", "all"]);
+        let _ = set_wifi_enabled(true);
+        Ok("Mode Pesawat nonaktif.".to_string())
+    }
+}
+
+pub fn apply_custom_dns(dns_mode: &str) -> Result<String, String> {
+    let ov = get_network_overview();
+    if ov.active_conn.is_empty() {
+        return Ok(format!(
+            "Preferensi DNS '{}' disimpan untuk koneksi berikutnya.",
+            dns_mode
+        ));
+    }
+    let (ips, auto_flag) = match dns_mode {
+        "cloudflare" => ("1.1.1.1 1.0.0.1", "yes"),
+        "google" => ("8.8.8.8 8.8.4.4", "yes"),
+        "quad9" => ("9.9.9.9 149.112.112.112", "yes"),
+        _ => ("", "no"),
+    };
+    let _ = run_cmd(
+        "nmcli",
+        &["connection", "modify", &ov.active_conn, "ipv4.dns", ips],
+    );
+    let _ = run_cmd(
+        "nmcli",
+        &[
+            "connection",
+            "modify",
+            &ov.active_conn,
+            "ipv4.ignore-auto-dns",
+            auto_flag,
+        ],
+    );
+    let _ = run_cmd("nmcli", &["connection", "up", &ov.active_conn]);
+    Ok(format!(
+        "DNS '{}' diterapkan pada koneksi '{}'.",
+        dns_mode, ov.active_conn
+    ))
+}
+
 pub fn connect_wifi(ssid: &str, password: &str) -> Result<String, String> {
     let mut args = vec!["device", "wifi", "connect", ssid];
     if !password.is_empty() {
@@ -293,7 +405,9 @@ pub fn start_hotspot(ssid: &str, password: &str, band: &str) -> Result<String, S
         }
     }
     let Some(ifname) = wifi_if else {
-        return Err("Gagal membuat Hotspot: adapter Wi-Fi (AP mode) tidak ditemukan di VM/PC.".to_string());
+        return Err(
+            "Gagal membuat Hotspot: adapter Wi-Fi (AP mode) tidak ditemukan di VM/PC.".to_string(),
+        );
     };
     if password.len() < 8 {
         return Err("Kata sandi Hotspot minimal 8 karakter.".to_string());
@@ -432,9 +546,7 @@ pub fn bt_action(cmd: &str, mac: &str) -> Result<String, String> {
 }
 
 pub fn get_audio_state() -> AudioState {
-    // 1. Try PipeWire wpctl
     if let Some((true, out, _)) = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"]) {
-        // Output like: "Volume: 0.75" or "Volume: 0.75 [MUTED]"
         let muted = out.contains("MUTED");
         let vol_f = out
             .split_whitespace()
@@ -444,12 +556,11 @@ pub fn get_audio_state() -> AudioState {
         return AudioState {
             volume_pct: (vol_f * 100.0).round().clamp(0.0, 100.0) as u8,
             muted,
-            sink_name: "PipeWire Default Sink".to_string(),
+            sink_name: "PipeWire Default Output".to_string(),
             backend: "wpctl".to_string(),
         };
     }
 
-    // 2. Try pactl
     if let Some((true, out, _)) = run_cmd("pactl", &["get-sink-volume", "@DEFAULT_SINK@"]) {
         let pct = out
             .split('%')
@@ -469,7 +580,6 @@ pub fn get_audio_state() -> AudioState {
         };
     }
 
-    // 3. Fallback ALSA amixer
     if let Some((true, out, _)) = run_cmd("amixer", &["sget", "Master"]) {
         let pct = out
             .split('[')
@@ -525,6 +635,139 @@ pub fn toggle_audio_mute() -> AudioState {
     get_audio_state()
 }
 
+pub fn get_mic_state() -> MicState {
+    if let Some((true, out, _)) = run_cmd("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]) {
+        let muted = out.contains("MUTED");
+        let vol_f = out
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(0.80);
+        return MicState {
+            volume_pct: (vol_f * 100.0).round().clamp(0.0, 100.0) as u8,
+            muted,
+            source_name: "PipeWire Default Microphone".to_string(),
+            backend: "wpctl".to_string(),
+        };
+    }
+
+    if let Some((true, out, _)) = run_cmd("pactl", &["get-source-volume", "@DEFAULT_SOURCE@"]) {
+        let pct = out
+            .split('%')
+            .next()
+            .and_then(|left| left.split_whitespace().last())
+            .and_then(|n| n.parse::<u8>().ok())
+            .unwrap_or(80)
+            .min(100);
+        let muted = run_cmd("pactl", &["get-source-mute", "@DEFAULT_SOURCE@"])
+            .map(|(_, m, _)| m.contains("yes"))
+            .unwrap_or(false);
+        return MicState {
+            volume_pct: pct,
+            muted,
+            source_name: "PulseAudio / PipeWire Mic".to_string(),
+            backend: "pactl".to_string(),
+        };
+    }
+
+    if let Some((true, out, _)) = run_cmd("amixer", &["sget", "Capture"]) {
+        let pct = out
+            .split('[')
+            .find_map(|seg| seg.split("%]").next().and_then(|v| v.parse::<u8>().ok()))
+            .unwrap_or(80)
+            .min(100);
+        let muted = out.contains("[off]");
+        return MicState {
+            volume_pct: pct,
+            muted,
+            source_name: "ALSA Capture".to_string(),
+            backend: "amixer".to_string(),
+        };
+    }
+
+    MicState::default()
+}
+
+pub fn set_mic_volume(pct: u8) -> MicState {
+    let clamped = pct.min(100);
+    let arg_wp = format!("{:.2}", clamped as f32 / 100.0);
+    if run_cmd("wpctl", &["set-volume", "@DEFAULT_AUDIO_SOURCE@", &arg_wp])
+        .map(|(ok, _, _)| ok)
+        .unwrap_or(false)
+    {
+        return get_mic_state();
+    }
+    let arg_pa = format!("{clamped}%");
+    if run_cmd("pactl", &["set-source-volume", "@DEFAULT_SOURCE@", &arg_pa])
+        .map(|(ok, _, _)| ok)
+        .unwrap_or(false)
+    {
+        return get_mic_state();
+    }
+    let _ = run_cmd("amixer", &["sset", "Capture", &arg_pa]);
+    get_mic_state()
+}
+
+pub fn toggle_mic_mute() -> MicState {
+    if run_cmd("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"])
+        .map(|(ok, _, _)| ok)
+        .unwrap_or(false)
+    {
+        return get_mic_state();
+    }
+    if run_cmd("pactl", &["set-source-mute", "@DEFAULT_SOURCE@", "toggle"])
+        .map(|(ok, _, _)| ok)
+        .unwrap_or(false)
+    {
+        return get_mic_state();
+    }
+    let _ = run_cmd("amixer", &["sset", "Capture", "toggle"]);
+    get_mic_state()
+}
+
+pub fn list_audio_streams() -> Vec<AudioStreamInfo> {
+    let mut streams = Vec::new();
+    if let Some((true, out, _)) = run_cmd("pactl", &["list", "sink-inputs"]) {
+        let mut cur_id = String::new();
+        let mut cur_vol = 100u8;
+        let mut cur_app = String::new();
+        for line in out.lines() {
+            let t = line.trim();
+            if let Some(rest) = t.strip_prefix("Sink Input #") {
+                if !cur_id.is_empty() && !cur_app.is_empty() {
+                    streams.push(AudioStreamInfo {
+                        id: cur_id.clone(),
+                        app_name: cur_app.clone(),
+                        volume_pct: cur_vol,
+                    });
+                }
+                cur_id = rest.trim().to_string();
+                cur_vol = 100;
+                cur_app.clear();
+            } else if t.starts_with("Volume:") {
+                if let Some(p) = t
+                    .split('%')
+                    .next()
+                    .and_then(|l| l.split_whitespace().last())
+                    .and_then(|n| n.parse::<u8>().ok())
+                {
+                    cur_vol = p.min(100);
+                }
+            } else if let Some(rest) = t.strip_prefix("application.name = ") {
+                cur_app = rest.trim_matches('"').to_string();
+            }
+        }
+        if !cur_id.is_empty() && !cur_app.is_empty() {
+            streams.push(AudioStreamInfo {
+                id: cur_id,
+                app_name: cur_app,
+                volume_pct: cur_vol,
+            });
+        }
+    }
+    streams
+}
+
 pub fn get_power_state(cfg_brightness: u8) -> PowerState {
     let mut battery_pct = None;
     let mut charging = false;
@@ -562,8 +805,20 @@ pub fn get_power_state(cfg_brightness: u8) -> PowerState {
     }
 }
 
+pub fn apply_power_profile(profile: &str) -> Result<String, String> {
+    let ppd = match profile {
+        "powersaver" => "power-saver",
+        "performance" => "performance",
+        _ => "balanced",
+    };
+    if let Some((true, _, _)) = run_cmd("powerprofilesctl", &["set", ppd]) {
+        return Ok(format!("Profil daya '{ppd}' diterapkan."));
+    }
+    Ok(format!("Preferensi profil daya '{profile}' disimpan."))
+}
+
 pub fn set_hw_brightness(pct: u8) {
-    let clamped = pct.clamp(25, 100);
+    let clamped = pct.clamp(10, 100);
     if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
         for entry in entries.flatten() {
             let p = entry.path();
@@ -577,6 +832,22 @@ pub fn set_hw_brightness(pct: u8) {
     }
 }
 
+pub fn get_current_timezone() -> String {
+    if let Ok(tz) = fs::read_to_string("/etc/timezone") {
+        let t = tz.trim();
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    if let Ok(link) = fs::read_link("/etc/localtime") {
+        let s = link.to_string_lossy();
+        if let Some((_, tz)) = s.split_once("zoneinfo/") {
+            return tz.to_string();
+        }
+    }
+    "Asia/Jakarta".to_string()
+}
+
 pub fn set_timezone(tz: &str) -> Result<String, String> {
     if let Some((true, _, _)) = run_cmd("sudo", &["-n", "timedatectl", "set-timezone", tz]) {
         return Ok(format!("Zona waktu diatur ke {tz}."));
@@ -587,37 +858,81 @@ pub fn set_timezone(tz: &str) -> Result<String, String> {
     Err(format!("Gagal mengatur zona waktu ke {tz}."))
 }
 
+pub fn get_ntp_enabled() -> bool {
+    if let Some((true, out, _)) =
+        run_cmd("timedatectl", &["show", "-p", "NTP", "--value"])
+    {
+        return out.trim().eq_ignore_ascii_case("yes");
+    }
+    true
+}
+
+pub fn set_ntp_enabled(on: bool) -> Result<String, String> {
+    let arg = if on { "true" } else { "false" };
+    if let Some((true, _, _)) = run_cmd("sudo", &["-n", "timedatectl", "set-ntp", arg]) {
+        return Ok(format!("Sinkronisasi waktu NTP: {arg}."));
+    }
+    if let Some((true, _, _)) = run_cmd("timedatectl", &["set-ntp", arg]) {
+        return Ok(format!("Sinkronisasi waktu NTP: {arg}."));
+    }
+    Err("Gagal mengubah status NTP via timedatectl.".to_string())
+}
+
+pub fn set_system_hostname(new_host: &str) -> Result<String, String> {
+    let clean: String = new_host
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect();
+    if clean.len() < 2 {
+        return Err("Nama host minimal 2 karakter alfanumerik.".to_string());
+    }
+    if let Some((true, _, _)) =
+        run_cmd("sudo", &["-n", "hostnamectl", "set-hostname", &clean])
+    {
+        return Ok(format!("Nama perangkat diubah menjadi '{clean}'."));
+    }
+    if let Some((true, _, _)) = run_cmd("hostnamectl", &["set-hostname", &clean]) {
+        return Ok(format!("Nama perangkat diubah menjadi '{clean}'."));
+    }
+    Err("Gagal mengubah hostname (butuh hostnamectl / hak akses).".to_string())
+}
+
 pub fn service_active(unit: &str) -> bool {
     run_cmd("systemctl", &["is-active", "--quiet", unit])
         .map(|(ok, _, _)| ok)
         .unwrap_or(false)
 }
 
+/// Verifies the user's Linux PAM/shadow password strictly via `/sbin/unix_chkpwd`
+/// or `/usr/sbin/unix_chkpwd`. Never falls back to a hardcoded password.
 pub fn verify_password_unix_chkpwd(username: &str, password: &str) -> bool {
     let chkpwd_path = ["/sbin/unix_chkpwd", "/usr/sbin/unix_chkpwd"]
         .into_iter()
         .find(|p| Path::new(p).exists());
 
-    if let Some(bin) = chkpwd_path {
-        if let Ok(mut child) = Command::new(bin)
-            .args([username, "nullok"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(password.as_bytes());
-                let _ = stdin.write_all(b"\0");
-            }
-            if let Ok(status) = child.wait() {
-                return status.success();
-            }
+    let Some(bin) = chkpwd_path else {
+        log::error!("unix_chkpwd tidak ditemukan di /sbin atau /usr/sbin");
+        return false;
+    };
+
+    if let Ok(mut child) = Command::new(bin)
+        .args([username, "nullok"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(password.as_bytes());
+            let _ = stdin.write_all(b"\0");
+        }
+        if let Ok(status) = child.wait() {
+            return status.success();
         }
     }
 
-    // Fallback when running as live default user without unix_chkpwd helper
-    password == "karsa"
+    false
 }
 
 pub fn read_root_disk_usage() -> DiskUsage {
@@ -644,6 +959,202 @@ pub fn read_root_disk_usage() -> DiskUsage {
             total_gib: (total / gib) as f32,
             pct,
         }
+    }
+}
+
+pub fn get_system_about() -> SystemAboutInfo {
+    let hostname = fs::read_to_string("/etc/hostname")
+        .map(|s| s.trim().to_string())
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "karsa-pc".to_string());
+
+    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "Linux 6.1 (Debian Bookworm)".to_string());
+
+    let mut cpu_model = "x86_64 Processor".to_string();
+    let mut cpu_cores = 0usize;
+    if let Ok(cpuinfo) = fs::read_to_string("/proc/cpuinfo") {
+        for line in cpuinfo.lines() {
+            if line.starts_with("processor") {
+                cpu_cores += 1;
+            } else if cpu_model == "x86_64 Processor" {
+                if let Some((_, val)) = line.split_once(':') {
+                    if line.starts_with("model name") {
+                        cpu_model = val.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+    if cpu_cores == 0 {
+        cpu_cores = 1;
+    }
+
+    let (_, ram_total_mib) = crate::read_mem_mib();
+
+    let mut gpu_driver = "DRM/KMS (Software Pixman)".to_string();
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("card") && !name.contains('-') {
+                let drv_link = entry.path().join("device/driver");
+                if let Ok(target) = fs::read_link(drv_link) {
+                    if let Some(drv) = target.file_name().and_then(|f| f.to_str()) {
+                        gpu_driver = format!("{drv} ({name} KMS)");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let uptime_secs = fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+        .unwrap_or(0.0) as u64;
+    let hrs = uptime_secs / 3600;
+    let mins = (uptime_secs % 3600) / 60;
+    let uptime_str = format!("{hrs} jam {mins} menit");
+
+    let mut os_name = "KarsaOS 1.0 (\"Nusantara\")".to_string();
+    let mut os_codename = "Debian 12 (Bookworm) amd64".to_string();
+    if let Ok(os_rel) = fs::read_to_string("/etc/os-release") {
+        for line in os_rel.lines() {
+            if let Some(v) = line.strip_prefix("PRETTY_NAME=") {
+                let clean = v.trim_matches('"');
+                if !clean.is_empty() {
+                    os_name = clean.to_string();
+                }
+            } else if let Some(v) = line.strip_prefix("VERSION=") {
+                let clean = v.trim_matches('"');
+                if !clean.is_empty() {
+                    os_codename = clean.to_string();
+                }
+            }
+        }
+    }
+
+    let wayland_session = std::env::var("WAYLAND_DISPLAY")
+        .map(|d| format!("Wayland ({d}) — Smithay 0.7"))
+        .unwrap_or_else(|_| "Wayland (KarsaDE Compositor)".to_string());
+
+    SystemAboutInfo {
+        os_name,
+        os_codename,
+        desktop_version: "KarsaDE 2.5 (Windows 11 Modern Edition — Rust)".to_string(),
+        wayland_session,
+        kernel,
+        hostname,
+        cpu_model,
+        cpu_cores,
+        ram_total_mib,
+        gpu_driver,
+        uptime_str,
+    }
+}
+
+pub fn list_installed_fonts() -> Vec<String> {
+    let mut fonts = vec![
+        "DejaVu Sans".to_string(),
+        "DejaVu Sans Mono".to_string(),
+        "Noto Sans".to_string(),
+        "Liberation Sans".to_string(),
+    ];
+    if let Some((true, out, _)) = run_cmd("fc-list", &[":", "family"]) {
+        for line in out.lines().take(60) {
+            if let Some(first) = line.split(',').next() {
+                let f = first.trim();
+                if !f.is_empty() && !fonts.iter().any(|x| x == f) {
+                    fonts.push(f.to_string());
+                }
+            }
+        }
+    }
+    fonts.truncate(12);
+    fonts
+}
+
+pub fn list_wallpaper_images() -> Vec<String> {
+    let mut imgs = Vec::new();
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/karsa".to_string());
+    let dirs = [
+        format!("{home}/Pictures"),
+        format!("{home}/Gambar"),
+        "/usr/share/backgrounds".to_string(),
+        "/usr/share/wallpapers".to_string(),
+    ];
+    for d in dirs {
+        if let Ok(entries) = fs::read_dir(&d) {
+            for e in entries.flatten() {
+                let p = e.path();
+                let is_png = p
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|ext| ext.eq_ignore_ascii_case("png"))
+                    .unwrap_or(false);
+                if is_png {
+                    imgs.push(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    imgs.sort();
+    imgs.truncate(10);
+    imgs
+}
+
+pub fn read_drm_display_modes() -> DisplayProbeInfo {
+    let mut paths = Vec::new();
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
+        if !rt.is_empty() {
+            paths.push(format!("{rt}/karsa-displays.txt"));
+        }
+    }
+    paths.push("/tmp/karsa-displays.txt".to_string());
+
+    for p in paths {
+        if let Ok(txt) = fs::read_to_string(&p) {
+            let mut connector = "Virtual-1".to_string();
+            let mut current_mode = "1280x800".to_string();
+            let mut modes = Vec::new();
+            for line in txt.lines() {
+                if let Some(v) = line.strip_prefix("connector=") {
+                    connector = v.trim().to_string();
+                } else if let Some(v) = line.strip_prefix("current=") {
+                    current_mode = v.trim().to_string();
+                } else if let Some(v) = line.strip_prefix("modes=") {
+                    for m in v.split(',') {
+                        let mt = m.trim();
+                        if !mt.is_empty() && !modes.iter().any(|x| x == mt) {
+                            modes.push(mt.to_string());
+                        }
+                    }
+                }
+            }
+            if modes.is_empty() {
+                modes.push(current_mode.clone());
+            }
+            return DisplayProbeInfo {
+                connector,
+                current_mode,
+                modes,
+            };
+        }
+    }
+
+    DisplayProbeInfo {
+        connector: "Virtual-1 (KMS)".to_string(),
+        current_mode: "1280x800".to_string(),
+        modes: vec![
+            "1920x1080".to_string(),
+            "1600x900".to_string(),
+            "1366x768".to_string(),
+            "1280x800".to_string(),
+            "1280x720".to_string(),
+            "1024x768".to_string(),
+        ],
     }
 }
 

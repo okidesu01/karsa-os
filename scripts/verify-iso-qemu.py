@@ -254,31 +254,31 @@ def main() -> int:
         w2, h2, rgb2 = qmp.screendump_raw(ppm_tmp)
         stats2 = analyze_rgb(rgb2)
         diff12 = diff_rgb_pct(rgb1, rgb2)
-        shot2 = OUT_DIR / "02-karsa-desktop.png"
+        shot2 = OUT_DIR / "02-karsa-win11-desktop.png"
         write_png(shot2, w2, h2, rgb2)
         print(f"Captured {shot2.name}: {w2}x{h2}, {stats2}, diff_from_dm={diff12:.1f}%")
 
-        print("Launching Karsa Berkas (Super+E) & Karsa Pengaturan (Super+I)...")
-        qmp.send_keys(["meta_l", "e"], hold_ms=100)
-        time.sleep(app_wait)
+        print("Launching 17-Module System Settings (Win+I) & Konsole Fish (Win+Enter)...")
         qmp.send_keys(["meta_l", "i"], hold_ms=100)
+        time.sleep(app_wait)
+        qmp.send_keys(["meta_l", "ret"], hold_ms=100)
         time.sleep(app_wait)
         w3, h3, rgb3 = qmp.screendump_raw(ppm_tmp)
         stats3 = analyze_rgb(rgb3)
         diff23 = diff_rgb_pct(rgb2, rgb3)
-        shot3 = OUT_DIR / "03-karsa-tiling-apps.png"
+        shot3 = OUT_DIR / "03-karsa-settings-and-konsole.png"
         write_png(shot3, w3, h3, rgb3)
         print(f"Captured {shot3.name}: {w3}x{h3}, {stats3}, diff_from_desktop={diff23:.1f}%")
 
-        print("Opening Karsa Command Center (Alt+Space)...")
+        print("Opening Centered Windows 11 Start Menu (Alt+Space)...")
         qmp.send_keys(["alt", "spc"], hold_ms=100)
         time.sleep(2.0 if has_kvm else 4.0)
         w4, h4, rgb4 = qmp.screendump_raw(ppm_tmp)
         stats4 = analyze_rgb(rgb4)
         diff34 = diff_rgb_pct(rgb3, rgb4)
-        shot4 = OUT_DIR / "04-karsa-command-center.png"
+        shot4 = OUT_DIR / "04-karsa-win11-start-menu.png"
         write_png(shot4, w4, h4, rgb4)
-        print(f"Captured {shot4.name}: {w4}x{h4}, {stats4}, diff_from_tiling={diff34:.1f}%")
+        print(f"Captured {shot4.name}: {w4}x{h4}, {stats4}, diff_from_apps={diff34:.1f}%")
 
         return 0 if stats1.get("unique_colors", 0) >= 18 else 2
     finally:

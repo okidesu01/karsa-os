@@ -3,13 +3,16 @@ use karsa_core::{ConfigWatcher, KarsaConfig, LayoutMode, PanelPosition};
 use smithay::{
     backend::renderer::utils::on_commit_buffer_handler,
     delegate_compositor, delegate_data_device, delegate_output, delegate_seat, delegate_shm,
-    delegate_xdg_shell,
+    delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{PopupKind, PopupManager, Space, Window},
-    input::{Seat, SeatHandler, SeatState},
+    input::{keyboard::XkbConfig, Seat, SeatHandler, SeatState},
     output::Output,
     reexports::{
         calloop::LoopHandle,
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            shell::server::xdg_toplevel,
+        },
         wayland_server::{
             backend::{ClientData, ClientId, DisconnectReason, ObjectId},
             protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
@@ -28,6 +31,7 @@ use smithay::{
             SelectionHandler,
         },
         shell::xdg::{
+            decoration::{XdgDecorationHandler, XdgDecorationState},
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
             XdgToplevelSurfaceData,
         },
@@ -35,11 +39,29 @@ use smithay::{
     },
 };
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
+use std::time::Instant;
 
-pub const TITLEBAR_H: i32 = 28;
+pub const TITLEBAR_H: i32 = 32;
 pub const FRAME_BORDER: i32 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapZone {
+    LeftHalf,
+    RightHalf,
+    LeftTwoThirds,
+    RightOneThird,
+    ColLeft,
+    ColCenter,
+    ColRight,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Maximize,
+}
 
 #[derive(Debug, Clone)]
 pub enum AsyncShellUpdate {
@@ -106,6 +128,8 @@ pub struct KarsaState {
     pub loop_handle: LoopHandle<'static, KarsaState>,
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    #[allow(dead_code)]
+    pub xdg_decoration_state: XdgDecorationState,
     pub shm_state: ShmState,
     pub seat_state: SeatState<KarsaState>,
     pub data_device_state: DataDeviceState,
@@ -129,6 +153,9 @@ pub struct KarsaState {
     pub locked: bool,
     pub lock_password: String,
     pub lock_error: Option<String>,
+    pub input_devices: Vec<input::Device>,
+    pub last_user_activity: Instant,
+    pub pending_screenshot: bool,
     pub config: KarsaConfig,
     pub config_watcher: ConfigWatcher,
     pub async_tx: mpsc::Sender<AsyncShellUpdate>,
@@ -145,6 +172,117 @@ impl KarsaState {
         if let Err(e) = cmd.spawn() {
             log::error!("Gagal menjalankan '{bin}': {e}");
         }
+    }
+
+    pub fn spawn_first_available(&mut self, label: &str, candidates: &[(&str, &[&str])]) {
+        for (bin, args) in candidates {
+            if Path::new(bin).exists() {
+                self.spawn_app(bin, args);
+                return;
+            }
+        }
+        // Try PATH resolution on first candidate
+        if let Some((bin, args)) = candidates.first() {
+            if Command::new(bin).args(*args).spawn().is_ok() {
+                return;
+            }
+        }
+        self.shell.push_toast(
+            "system",
+            label,
+            "Paket aplikasi belum terpasang di sistem saat ini.",
+        );
+    }
+
+    pub fn spawn_terminal(&mut self) {
+        self.spawn_first_available(
+            "Konsole (Fish)",
+            &[
+                ("/usr/bin/konsole", &[]),
+                ("/usr/bin/x-terminal-emulator", &[]),
+            ],
+        );
+    }
+
+    pub fn spawn_file_manager(&mut self) {
+        self.spawn_first_available("Dolphin File Manager", &[("/usr/bin/dolphin", &[])]);
+    }
+
+    pub fn spawn_text_editor(&mut self) {
+        self.spawn_first_available(
+            "Kate Text Editor",
+            &[("/usr/bin/kate", &[]), ("/usr/bin/kwrite", &[])],
+        );
+    }
+
+    pub fn spawn_settings(&self, tab: Option<&str>) {
+        if let Some(t) = tab {
+            self.spawn_app("/usr/local/bin/karsa-settings", &["--tab", t]);
+        } else {
+            self.spawn_app("/usr/local/bin/karsa-settings", &[]);
+        }
+    }
+
+    pub fn spawn_monitor(&self) {
+        self.spawn_app("/usr/local/bin/karsa-monitor", &[]);
+    }
+
+    pub fn apply_input_config_to_devices(&mut self) {
+        let speed = (self.config.pointer_speed as f64).clamp(-1.0, 1.0);
+        let left_handed = self.config.mouse_primary_right;
+        let tap = self.config.tap_to_click;
+        let natural = self.config.natural_scroll;
+        let two_finger = self.config.two_finger_scroll;
+        let dwt = self.config.touchpad_dwt;
+
+        for dev in &mut self.input_devices {
+            let _ = dev.config_accel_set_speed(speed);
+            let _ = dev.config_left_handed_set(left_handed);
+            let _ = dev.config_tap_set_enabled(tap);
+            let _ = dev.config_scroll_set_natural_scroll_enabled(natural);
+            if two_finger {
+                let _ = dev.config_scroll_set_method(input::ScrollMethod::TwoFinger);
+            }
+            let _ = dev.config_dwt_set_enabled(dwt);
+        }
+    }
+
+    pub fn apply_keyboard_config(&mut self) {
+        let delay = self.config.kb_repeat_delay_ms as i32;
+        let rate = self.config.kb_repeat_rate as i32;
+        let layout_str = self.config.kb_layout.clone();
+        if let Some(kbd) = self.seat.get_keyboard() {
+            kbd.change_repeat_info(rate, delay);
+            let xkb = XkbConfig {
+                layout: &layout_str,
+                ..Default::default()
+            };
+            let _ = kbd.set_xkb_config(self, xkb);
+        }
+    }
+
+    pub fn toggle_kb_layout(&mut self) {
+        let sec = if self.config.kb_secondary_layout == "none"
+            || self.config.kb_secondary_layout == self.config.kb_layout
+        {
+            if self.config.kb_layout == "us" {
+                "id".to_string()
+            } else {
+                "us".to_string()
+            }
+        } else {
+            self.config.kb_secondary_layout.clone()
+        };
+        let old = std::mem::replace(&mut self.config.kb_layout, sec);
+        self.config.kb_secondary_layout = old;
+        let _ = self.config.save();
+        self.apply_keyboard_config();
+        self.shell.push_toast(
+            "keyboard",
+            "Tata Letak Keyboard",
+            &format!("Aktif: {}", self.config.kb_layout.to_uppercase()),
+        );
+        self.needs_redraw = true;
     }
 
     pub fn window_id(w: &Window) -> Option<ObjectId> {
@@ -187,6 +325,90 @@ impl KarsaState {
             )
                 .into(),
         )
+    }
+
+    pub fn apply_snap_zone(&mut self, id: &ObjectId, zone: SnapZone) {
+        if zone == SnapZone::Maximize {
+            self.focus_window(Some(id.clone()));
+            if let Some(meta) = self.window_meta.get_mut(id) {
+                meta.pre_max_geo = Some(meta.mapped_geo);
+                meta.maximized = true;
+            }
+            self.relayout_active_workspace();
+            self.needs_redraw = true;
+            return;
+        }
+
+        let work = self.work_area();
+        let gap = self.config.window_gap.max(4);
+        let wx = work.loc.x;
+        let wy = work.loc.y;
+        let ww = work.size.w;
+        let wh = work.size.h;
+
+        let half_w = ((ww - gap) / 2).max(220);
+        let half_h = ((wh - gap) / 2).max(160);
+        let two_thirds_w = (((ww - gap) * 2) / 3).max(260);
+        let one_third_w = (ww - gap - two_thirds_w).max(200);
+        let col_w = ((ww - 2 * gap) / 3).max(180);
+
+        let outer = match zone {
+            SnapZone::LeftHalf => Rectangle::new((wx, wy).into(), (half_w, wh).into()),
+            SnapZone::RightHalf => Rectangle::new(
+                (wx + half_w + gap, wy).into(),
+                ((ww - half_w - gap).max(220), wh).into(),
+            ),
+            SnapZone::LeftTwoThirds => Rectangle::new((wx, wy).into(), (two_thirds_w, wh).into()),
+            SnapZone::RightOneThird => Rectangle::new(
+                (wx + two_thirds_w + gap, wy).into(),
+                (one_third_w, wh).into(),
+            ),
+            SnapZone::ColLeft => Rectangle::new((wx, wy).into(), (col_w, wh).into()),
+            SnapZone::ColCenter => {
+                Rectangle::new((wx + col_w + gap, wy).into(), (col_w, wh).into())
+            }
+            SnapZone::ColRight => Rectangle::new(
+                (wx + 2 * (col_w + gap), wy).into(),
+                ((ww - 2 * (col_w + gap)).max(180), wh).into(),
+            ),
+            SnapZone::TopLeft => Rectangle::new((wx, wy).into(), (half_w, half_h).into()),
+            SnapZone::TopRight => Rectangle::new(
+                (wx + half_w + gap, wy).into(),
+                ((ww - half_w - gap).max(220), half_h).into(),
+            ),
+            SnapZone::BottomLeft => Rectangle::new(
+                (wx, wy + half_h + gap).into(),
+                (half_w, (wh - half_h - gap).max(160)).into(),
+            ),
+            SnapZone::BottomRight => Rectangle::new(
+                (wx + half_w + gap, wy + half_h + gap).into(),
+                (
+                    (ww - half_w - gap).max(220),
+                    (wh - half_h - gap).max(160),
+                )
+                    .into(),
+            ),
+            SnapZone::Maximize => work,
+        };
+
+        let client_geo = Rectangle::new(
+            (outer.loc.x + FRAME_BORDER, outer.loc.y + TITLEBAR_H).into(),
+            (
+                (outer.size.w - 2 * FRAME_BORDER).max(200),
+                (outer.size.h - TITLEBAR_H - FRAME_BORDER).max(140),
+            )
+                .into(),
+        );
+
+        if let Some(meta) = self.window_meta.get_mut(id) {
+            meta.floating = true;
+            meta.maximized = false;
+            meta.minimized = false;
+            meta.float_geo = client_geo;
+        }
+        self.focus_window(Some(id.clone()));
+        self.relayout_active_workspace();
+        self.needs_redraw = true;
     }
 
     pub fn focus_window(&mut self, win_id: Option<ObjectId>) {
@@ -252,7 +474,11 @@ impl KarsaState {
     }
 
     pub fn restore_or_toggle_taskbar_window(&mut self, id: &ObjectId) {
-        let is_min = self.window_meta.get(id).map(|m| m.minimized).unwrap_or(false);
+        let is_min = self
+            .window_meta
+            .get(id)
+            .map(|m| m.minimized)
+            .unwrap_or(false);
         let is_focused = self.focused_id.as_ref() == Some(id);
         if is_min {
             if let Some(meta) = self.window_meta.get_mut(id) {
@@ -281,17 +507,65 @@ impl KarsaState {
                 meta.minimized = any_visible;
             }
         }
-        if any_visible {
-            self.focus_window(None);
-        } else {
-            let last = order.last().cloned();
-            self.focus_window(last);
-        }
         self.relayout_active_workspace();
+        if !any_visible {
+            let top = order.last().cloned();
+            self.focus_window(top);
+        } else {
+            self.focus_window(None);
+        }
         self.needs_redraw = true;
     }
 
-    pub fn focus_next(&mut self, forward: bool) {
+    pub fn switch_workspace(&mut self, target: usize) {
+        if target >= 4 || target == self.active_ws {
+            return;
+        }
+        let old_ids = self.workspaces[self.active_ws].order.clone();
+        for id in old_ids {
+            if let Some(w) = self.windows_by_id.get(&id) {
+                self.space.unmap_elem(w);
+            }
+        }
+        self.active_ws = target;
+        self.relayout_active_workspace();
+        let new_focus = self.workspaces[target]
+            .order
+            .iter()
+            .rev()
+            .find(|id| {
+                self.window_meta
+                    .get(*id)
+                    .map(|m| !m.minimized)
+                    .unwrap_or(false)
+            })
+            .cloned();
+        self.focus_window(new_focus);
+        self.needs_redraw = true;
+    }
+
+    pub fn move_focused_to_workspace(&mut self, target: usize) {
+        if target >= 4 || target == self.active_ws {
+            return;
+        }
+        let Some(id) = self.focused_id.clone() else {
+            return;
+        };
+        self.workspaces[self.active_ws].order.retain(|x| x != &id);
+        if let Some(w) = self.windows_by_id.get(&id) {
+            self.space.unmap_elem(w);
+        }
+        if let Some(meta) = self.window_meta.get_mut(&id) {
+            meta.workspace = target;
+        }
+        self.workspaces[target].order.push(id);
+        let next = self.workspaces[self.active_ws].order.last().cloned();
+        self.relayout_active_workspace();
+        self.focus_window(next);
+        self.needs_redraw = true;
+    }
+
+    pub fn cycle_focus(&mut self, forward: bool) {
         let visible: Vec<ObjectId> = self.workspaces[self.active_ws]
             .order
             .iter()
@@ -306,69 +580,21 @@ impl KarsaState {
         if visible.is_empty() {
             return;
         }
-        let next_id = if let Some(ref cur) = self.focused_id {
-            if let Some(pos) = visible.iter().position(|id| id == cur) {
-                let n = visible.len();
-                let next_idx = if forward { (pos + 1) % n } else { (pos + n - 1) % n };
-                visible[next_idx].clone()
+        let next = if let Some(ref cur) = self.focused_id {
+            if let Some(pos) = visible.iter().position(|x| x == cur) {
+                let idx = if forward {
+                    (pos + 1) % visible.len()
+                } else {
+                    (pos + visible.len() - 1) % visible.len()
+                };
+                Some(visible[idx].clone())
             } else {
-                visible[0].clone()
+                visible.last().cloned()
             }
         } else {
-            visible[0].clone()
+            visible.last().cloned()
         };
-        self.focus_window(Some(next_id));
-        self.needs_redraw = true;
-    }
-
-    pub fn switch_workspace(&mut self, ws: usize) {
-        if ws >= 4 || ws == self.active_ws {
-            return;
-        }
-        let old_order = self.workspaces[self.active_ws].order.clone();
-        for id in old_order {
-            if let Some(w) = self.windows_by_id.get(&id) {
-                self.space.unmap_elem(w);
-            }
-        }
-        self.active_ws = ws;
-        self.relayout_active_workspace();
-        let next_focus = self.workspaces[self.active_ws]
-            .order
-            .iter()
-            .rev()
-            .find(|id| {
-                self.window_meta
-                    .get(*id)
-                    .map(|m| !m.minimized)
-                    .unwrap_or(false)
-            })
-            .cloned();
-        self.focus_window(next_focus);
-        self.needs_redraw = true;
-    }
-
-    pub fn move_focused_to_workspace(&mut self, target_ws: usize) {
-        if target_ws >= 4 || target_ws == self.active_ws {
-            return;
-        }
-        let Some(win_id) = self.focused_id.clone() else {
-            return;
-        };
-        if let Some(w) = self.windows_by_id.get(&win_id) {
-            self.space.unmap_elem(w);
-        }
-        self.workspaces[self.active_ws]
-            .order
-            .retain(|id| id != &win_id);
-        if let Some(meta) = self.window_meta.get_mut(&win_id) {
-            meta.workspace = target_ws;
-            meta.minimized = false;
-        }
-        self.workspaces[target_ws].order.push(win_id);
-        self.relayout_active_workspace();
-        let next_focus = self.workspaces[self.active_ws].order.last().cloned();
-        self.focus_window(next_focus);
+        self.focus_window(next);
         self.needs_redraw = true;
     }
 
@@ -378,6 +604,13 @@ impl KarsaState {
             LayoutMode::Tiling => LayoutMode::Floating,
             LayoutMode::Floating => LayoutMode::Tiling,
         };
+        let order = ws.order.clone();
+        let is_float = ws.layout == LayoutMode::Floating;
+        for id in order {
+            if let Some(meta) = self.window_meta.get_mut(&id) {
+                meta.floating = is_float;
+            }
+        }
         self.relayout_active_workspace();
         self.needs_redraw = true;
     }
@@ -557,6 +790,7 @@ impl KarsaState {
             if let Some(t) = w.toplevel() {
                 t.with_pending_state(|state| {
                     state.size = Some(client_rect.size);
+                    state.decoration_mode = Some(DecorationMode::ServerSide);
                     if tiled {
                         state.states.set(xdg_toplevel::State::TiledLeft);
                         state.states.set(xdg_toplevel::State::TiledRight);
@@ -615,6 +849,29 @@ impl ShmHandler for KarsaState {
 
 impl smithay::wayland::output::OutputHandler for KarsaState {}
 
+impl XdgDecorationHandler for KarsaState {
+    fn new_decoration(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_pending_configure();
+    }
+
+    fn request_mode(&mut self, toplevel: ToplevelSurface, _mode: DecorationMode) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_pending_configure();
+    }
+
+    fn unset_mode(&mut self, toplevel: ToplevelSurface) {
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(DecorationMode::ServerSide);
+        });
+        toplevel.send_pending_configure();
+    }
+}
+
 impl XdgShellHandler for KarsaState {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg_shell_state
@@ -626,11 +883,13 @@ impl XdgShellHandler for KarsaState {
         let window = Window::new_wayland_window(surface);
 
         let work = self.work_area();
-        let offset = (self.workspaces[self.active_ws].order.len() as i32 % 5) * 28;
-        let default_w = (work.size.w * 2 / 3).clamp(480, 920);
-        let default_h = (work.size.h * 3 / 4).clamp(360, 660);
+        let offset = (self.workspaces[self.active_ws].order.len() as i32 % 6) * 26;
+        let default_w = (work.size.w * 3 / 4).clamp(520, 980);
+        let default_h = (work.size.h * 4 / 5).clamp(380, 680);
+        let cx = work.loc.x + ((work.size.w - default_w) / 2).max(16) + offset - 40;
+        let cy = work.loc.y + TITLEBAR_H + ((work.size.h - default_h) / 3).max(8) + offset / 2;
         let float_geo = Rectangle::new(
-            (work.loc.x + 40 + offset, work.loc.y + TITLEBAR_H + 20 + offset).into(),
+            (cx.max(work.loc.x + 8), cy.max(work.loc.y + TITLEBAR_H)).into(),
             (default_w, default_h).into(),
         );
 
@@ -670,8 +929,14 @@ impl XdgShellHandler for KarsaState {
         self.needs_redraw = true;
     }
 
-    fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
-        let _ = self.popups.track_popup(PopupKind::Xdg(surface));
+    fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {
+        surface.with_pending_state(|state| {
+            state.geometry = positioner.get_geometry();
+            state.positioner = positioner;
+        });
+        let _ = self.popups.track_popup(PopupKind::Xdg(surface.clone()));
+        let _ = surface.send_configure();
+        self.needs_redraw = true;
     }
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
@@ -736,6 +1001,7 @@ impl XdgShellHandler for KarsaState {
             state.positioner = positioner;
         });
         surface.send_repositioned(token);
+        self.needs_redraw = true;
     }
 }
 
@@ -788,7 +1054,7 @@ impl KarsaState {
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
                 .and_then(|d| d.lock().unwrap().title.clone())
-                .unwrap_or_else(|| "Aplikasi Karsa".to_string())
+                .unwrap_or_else(|| "Aplikasi".to_string())
         })
     }
 
@@ -838,6 +1104,7 @@ impl KarsaState {
 delegate_compositor!(KarsaState);
 delegate_shm!(KarsaState);
 delegate_xdg_shell!(KarsaState);
+delegate_xdg_decoration!(KarsaState);
 delegate_seat!(KarsaState);
 delegate_data_device!(KarsaState);
 delegate_output!(KarsaState);
@@ -845,25 +1112,25 @@ delegate_output!(KarsaState);
 pub fn init_workspaces(default_layout: LayoutMode, master_ratio: f32) -> [WorkspaceState; 4] {
     [
         WorkspaceState {
-            name: "1:Karsa",
+            name: "Desktop 1",
             layout: default_layout,
             order: Vec::new(),
             master_ratio,
         },
         WorkspaceState {
-            name: "2:Kode",
+            name: "Desktop 2",
             layout: default_layout,
             order: Vec::new(),
             master_ratio,
         },
         WorkspaceState {
-            name: "3:Berkas",
+            name: "Desktop 3",
             layout: default_layout,
             order: Vec::new(),
             master_ratio,
         },
         WorkspaceState {
-            name: "4:Sistem",
+            name: "Desktop 4",
             layout: default_layout,
             order: Vec::new(),
             master_ratio,

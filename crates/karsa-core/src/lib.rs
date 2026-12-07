@@ -1,3 +1,4 @@
+pub mod kde_sync;
 pub mod sysctl;
 
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ pub enum LayoutMode {
 
 impl Default for LayoutMode {
     fn default() -> Self {
-        Self::Tiling
+        Self::Floating
     }
 }
 
@@ -35,45 +36,227 @@ impl Default for PanelPosition {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct KarsaConfig {
-    pub theme_preset: String,
-    pub wallpaper_style: String,
-    pub panel_position: PanelPosition,
-    pub panel_floating: bool,
-    pub panel_height: i32,
-    pub show_desktop_widgets: bool,
+    // 1. Mouse & Touchpad
+    pub mouse_primary_right: bool,
+    pub pointer_speed: f32,
+    pub natural_scroll: bool,
+    pub tap_to_click: bool,
+    pub two_finger_scroll: bool,
+    pub touchpad_dwt: bool,
+    pub cursor_size: u8,
+
+    // 2. Keyboard
+    pub kb_layout: String,
+    pub kb_secondary_layout: String,
+    pub kb_repeat_delay_ms: u16,
+    pub kb_repeat_rate: u8,
+    pub osd_caps_num_lock: bool,
+
+    // 3. Sound
+    pub mic_volume_pct: u8,
+    pub mic_muted: bool,
+    pub sound_notif_chime: bool,
+
+    // 4. Display & Monitor
+    pub preferred_resolution: String,
+    pub ui_scale_pct: u16,
+    pub display_orientation: String,
     pub brightness_pct: u8,
     pub night_light: bool,
-    pub power_profile: String,
+    pub night_light_strength: u8,
+
+    // 5. Aksesibilitas
+    pub high_contrast: bool,
+    pub text_scale_pct: u16,
+    pub screen_zoom: f32,
+    pub sticky_keys: bool,
+    pub slow_keys: bool,
+    pub visual_bell: bool,
+    pub reduce_transparency: bool,
+    pub reduce_motion: bool,
+
+    // 6. Bluetooth
+    pub bt_auto_accept: bool,
+
+    // 7. Wi-Fi & Internet
+    pub airplane_mode: bool,
     pub hotspot_ssid: String,
     pub hotspot_password: String,
     pub hotspot_band: String,
+    pub custom_dns: String,
+
+    // 8. Wallpaper & Personalization
+    pub theme_preset: String,
+    pub wallpaper_style: String,
+    pub wallpaper_image_path: String,
+    pub mica_transparency: bool,
+    pub show_desktop_widgets: bool,
+
+    // 9. Teks & Font
+    pub ui_font_name: String,
+    pub mono_font_name: String,
+    pub font_size_base: u8,
+    pub font_antialias: bool,
+    pub font_hinting: String,
+
+    // 10. Notifikasi
+    pub notifications_enabled: bool,
+    pub dnd_mode: bool,
+    pub dnd_on_lock: bool,
+    pub dnd_on_fullscreen: bool,
+    pub show_notif_on_lock: bool,
+    pub notif_app_dolphin: bool,
+    pub notif_app_kate: bool,
+    pub notif_app_konsole: bool,
+    pub notif_app_system: bool,
+
+    // 11. Pengelolaan Jendela & Taskbar
+    pub default_layout: LayoutMode,
+    pub snap_windows: bool,
+    pub snap_flyout_hover: bool,
+    pub corner_radius: u8,
     pub window_gap: i32,
     pub master_ratio: f32,
-    pub default_layout: LayoutMode,
-    pub natural_scroll: bool,
-    pub kb_layout: String,
+    pub focus_follows_mouse: bool,
+    pub panel_position: PanelPosition,
+    pub panel_floating: bool,
+    pub panel_height: i32,
+    pub taskbar_alignment: String,
+
+    // 12. Penguncian Layar
+    pub lock_wallpaper_style: String,
+    pub lock_timeout_mins: u16,
+    pub lock_require_password: bool,
+    pub lock_show_clock: bool,
+    pub lock_show_status: bool,
+
+    // 13. Perizinan Aplikasi
+    pub perm_camera: bool,
+    pub perm_microphone: bool,
+    pub perm_screencapture: bool,
+    pub perm_location: bool,
+    pub perm_background_apps: bool,
+
+    // 14. Wilayah & Bahasa
+    pub display_language: String,
+    pub region_format: String,
+
+    // 15. Tanggal & Waktu
+    pub ntp_auto_time: bool,
+    pub clock_24h: bool,
+    pub timezone: String,
+    pub extra_calendar: String,
+
+    // 17. Pengelolaan Daya
+    pub power_profile: String,
+    pub screen_off_mins: u16,
+    pub sleep_mins: u16,
+    pub lid_close_action: String,
 }
 
 impl Default for KarsaConfig {
     fn default() -> Self {
         Self {
-            theme_preset: "midnight_cyan".to_string(),
-            wallpaper_style: "geometric".to_string(),
-            panel_position: PanelPosition::Bottom,
-            panel_floating: true,
-            panel_height: 48,
-            show_desktop_widgets: true,
+            mouse_primary_right: false,
+            pointer_speed: 0.0,
+            natural_scroll: false,
+            tap_to_click: true,
+            two_finger_scroll: true,
+            touchpad_dwt: true,
+            cursor_size: 24,
+
+            kb_layout: "us".to_string(),
+            kb_secondary_layout: "id".to_string(),
+            kb_repeat_delay_ms: 250,
+            kb_repeat_rate: 35,
+            osd_caps_num_lock: true,
+
+            mic_volume_pct: 80,
+            mic_muted: false,
+            sound_notif_chime: true,
+
+            preferred_resolution: "auto".to_string(),
+            ui_scale_pct: 100,
+            display_orientation: "landscape".to_string(),
             brightness_pct: 100,
             night_light: false,
-            power_profile: "balanced".to_string(),
+            night_light_strength: 45,
+
+            high_contrast: false,
+            text_scale_pct: 100,
+            screen_zoom: 1.0,
+            sticky_keys: false,
+            slow_keys: false,
+            visual_bell: false,
+            reduce_transparency: false,
+            reduce_motion: false,
+
+            bt_auto_accept: false,
+
+            airplane_mode: false,
             hotspot_ssid: "KarsaOS-Hotspot".to_string(),
             hotspot_password: "karsaos123".to_string(),
             hotspot_band: "bg".to_string(),
+            custom_dns: "auto".to_string(),
+
+            theme_preset: "win11_dark".to_string(),
+            wallpaper_style: "win11_bloom".to_string(),
+            wallpaper_image_path: String::new(),
+            mica_transparency: true,
+            show_desktop_widgets: false,
+
+            ui_font_name: "DejaVu Sans".to_string(),
+            mono_font_name: "DejaVu Sans Mono".to_string(),
+            font_size_base: 11,
+            font_antialias: true,
+            font_hinting: "slight".to_string(),
+
+            notifications_enabled: true,
+            dnd_mode: false,
+            dnd_on_lock: true,
+            dnd_on_fullscreen: true,
+            show_notif_on_lock: false,
+            notif_app_dolphin: true,
+            notif_app_kate: true,
+            notif_app_konsole: true,
+            notif_app_system: true,
+
+            default_layout: LayoutMode::Floating,
+            snap_windows: true,
+            snap_flyout_hover: true,
+            corner_radius: 10,
             window_gap: 10,
             master_ratio: 0.55,
-            default_layout: LayoutMode::Tiling,
-            natural_scroll: false,
-            kb_layout: "us".to_string(),
+            focus_follows_mouse: false,
+            panel_position: PanelPosition::Bottom,
+            panel_floating: false,
+            panel_height: 48,
+            taskbar_alignment: "center".to_string(),
+
+            lock_wallpaper_style: "win11_bloom".to_string(),
+            lock_timeout_mins: 10,
+            lock_require_password: true,
+            lock_show_clock: true,
+            lock_show_status: true,
+
+            perm_camera: true,
+            perm_microphone: true,
+            perm_screencapture: true,
+            perm_location: false,
+            perm_background_apps: true,
+
+            display_language: "id".to_string(),
+            region_format: "id_ID.UTF-8".to_string(),
+
+            ntp_auto_time: true,
+            clock_24h: true,
+            timezone: "Asia/Jakarta".to_string(),
+            extra_calendar: "jawa".to_string(),
+
+            power_profile: "balanced".to_string(),
+            screen_off_mins: 10,
+            sleep_mins: 30,
+            lid_close_action: "suspend".to_string(),
         }
     }
 }
@@ -93,22 +276,87 @@ impl KarsaConfig {
         Self::config_dir().join("theme.toml")
     }
 
+    pub fn is_en(&self) -> bool {
+        self.display_language == "en"
+    }
+
     pub fn sanitized(mut self) -> Self {
+        self.pointer_speed = self.pointer_speed.clamp(-1.0, 1.0);
+        if !matches!(self.cursor_size, 24 | 32 | 40) {
+            self.cursor_size = 24;
+        }
+        if !matches!(self.kb_layout.as_str(), "us" | "id" | "gb" | "de") {
+            self.kb_layout = "us".to_string();
+        }
+        if !matches!(self.kb_secondary_layout.as_str(), "id" | "us" | "none") {
+            self.kb_secondary_layout = "id".to_string();
+        }
+        self.kb_repeat_delay_ms = self.kb_repeat_delay_ms.clamp(150, 600);
+        self.kb_repeat_rate = self.kb_repeat_rate.clamp(15, 60);
+        self.mic_volume_pct = self.mic_volume_pct.min(100);
+        if !matches!(self.ui_scale_pct, 100 | 125 | 150) {
+            self.ui_scale_pct = 100;
+        }
+        if !matches!(
+            self.display_orientation.as_str(),
+            "landscape" | "portrait" | "inverted"
+        ) {
+            self.display_orientation = "landscape".to_string();
+        }
+        self.brightness_pct = self.brightness_pct.clamp(25, 100);
+        self.night_light_strength = self.night_light_strength.clamp(10, 100);
+        self.text_scale_pct = self.text_scale_pct.clamp(100, 175);
+        self.screen_zoom = self.screen_zoom.clamp(1.0, 2.0);
         self.window_gap = self.window_gap.clamp(0, 40);
         self.master_ratio = self.master_ratio.clamp(0.30, 0.70);
+        self.corner_radius = self.corner_radius.min(18);
         self.panel_height = self.panel_height.clamp(40, 56);
-        self.brightness_pct = self.brightness_pct.clamp(25, 100);
+        if !matches!(self.taskbar_alignment.as_str(), "center" | "left") {
+            self.taskbar_alignment = "center".to_string();
+        }
         if !matches!(
             self.wallpaper_style.as_str(),
-            "geometric" | "aurora" | "horizon" | "waves"
+            "win11_bloom"
+                | "nusantara"
+                | "aurora"
+                | "geometric"
+                | "horizon"
+                | "waves"
+                | "solid"
+                | "image"
         ) {
-            self.wallpaper_style = "geometric".to_string();
+            self.wallpaper_style = "win11_bloom".to_string();
+        }
+        if !matches!(
+            self.lock_wallpaper_style.as_str(),
+            "win11_bloom" | "nusantara" | "aurora" | "geometric" | "horizon" | "waves" | "solid"
+        ) {
+            self.lock_wallpaper_style = "win11_bloom".to_string();
+        }
+        self.font_size_base = self.font_size_base.clamp(9, 16);
+        if !matches!(
+            self.font_hinting.as_str(),
+            "none" | "slight" | "medium" | "full"
+        ) {
+            self.font_hinting = "slight".to_string();
+        }
+        if self.ui_font_name.trim().is_empty() {
+            self.ui_font_name = "DejaVu Sans".to_string();
+        }
+        if self.mono_font_name.trim().is_empty() {
+            self.mono_font_name = "DejaVu Sans Mono".to_string();
         }
         if !matches!(
             self.power_profile.as_str(),
             "balanced" | "powersaver" | "performance"
         ) {
             self.power_profile = "balanced".to_string();
+        }
+        if !matches!(
+            self.lid_close_action.as_str(),
+            "suspend" | "lock" | "nothing"
+        ) {
+            self.lid_close_action = "suspend".to_string();
         }
         if self.hotspot_band != "a" {
             self.hotspot_band = "bg".to_string();
@@ -119,14 +367,40 @@ impl KarsaConfig {
         if self.hotspot_password.len() < 8 {
             self.hotspot_password = "karsaos123".to_string();
         }
-        if self.kb_layout != "id" {
-            self.kb_layout = "us".to_string();
+        if !matches!(self.display_language.as_str(), "id" | "en") {
+            self.display_language = "id".to_string();
         }
+        if !matches!(self.region_format.as_str(), "id_ID.UTF-8" | "en_US.UTF-8") {
+            self.region_format = "id_ID.UTF-8".to_string();
+        }
+        if !matches!(self.extra_calendar.as_str(), "jawa" | "none") {
+            self.extra_calendar = "jawa".to_string();
+        }
+        if self.timezone.trim().is_empty() {
+            self.timezone = "Asia/Jakarta".to_string();
+        }
+        if self.preferred_resolution.trim().is_empty() {
+            self.preferred_resolution = "auto".to_string();
+        }
+        if self.custom_dns.trim().is_empty() {
+            self.custom_dns = "auto".to_string();
+        }
+        self.lock_timeout_mins = self.lock_timeout_mins.min(120);
+        self.screen_off_mins = self.screen_off_mins.min(120);
+        self.sleep_mins = self.sleep_mins.min(240);
         self
     }
 
     pub fn load() -> Self {
         let path = Self::config_path();
+        match fs::read_to_string(&path) {
+            Ok(text) => toml::from_str::<Self>(&text).unwrap_or_default().sanitized(),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn load_from_home(home: &std::path::Path) -> Self {
+        let path = home.join(".config/karsa/theme.toml");
         match fs::read_to_string(&path) {
             Ok(text) => toml::from_str::<Self>(&text).unwrap_or_default().sanitized(),
             Err(_) => Self::default(),
@@ -142,11 +416,16 @@ impl KarsaConfig {
         let tmp = dir.join("theme.toml.tmp");
         fs::write(&tmp, body)?;
         fs::rename(tmp, Self::config_path())?;
+        let _ = kde_sync::sync_kde_and_shell_configs(&clean);
         Ok(())
     }
 
     pub fn palette(&self) -> ThemePalette {
-        ThemePalette::from_preset(&self.theme_preset)
+        if self.high_contrast {
+            ThemePalette::from_preset("high_contrast")
+        } else {
+            ThemePalette::from_preset(&self.theme_preset)
+        }
     }
 }
 
@@ -172,48 +451,91 @@ pub struct ThemePalette {
 
 impl ThemePalette {
     pub const ALL_IDS: &'static [&'static str] = &[
-        "midnight_cyan",
+        "win11_dark",
+        "win11_light",
         "nusantara_emerald",
+        "midnight_cyan",
         "solaris_amber",
         "sakura_crimson",
-        "breeze_light",
         "nord_frost",
+        "breeze_light",
+        "high_contrast",
     ];
 
     pub const WALLPAPER_STYLES: &'static [(&'static str, &'static str)] = &[
-        ("geometric", "Geometrik Karsa"),
-        ("aurora", "Aurora Plasma"),
-        ("horizon", "Horizon Gelap"),
+        ("win11_bloom", "Windows 11 Bloom"),
+        ("nusantara", "Batik Nusantara Modern"),
+        ("aurora", "Aurora Mica"),
         ("waves", "Gelombang Sinyal"),
+        ("geometric", "Geometrik Karsa"),
+        ("horizon", "Horizon Malam"),
+        ("solid", "Warna Solid"),
+        ("image", "Gambar PNG Kustom"),
     ];
 
     pub fn from_preset(id: &str) -> Self {
         match id {
+            "win11_light" => Self {
+                id: "win11_light",
+                label: "Windows 11 Light (Mica)",
+                is_light: true,
+                bg_base: [243, 243, 243, 255],
+                bg_surface: [251, 251, 251, 246],
+                bg_elevated: [255, 255, 255, 252],
+                border_subtle: [216, 220, 228, 255],
+                fg_primary: [24, 26, 31, 255],
+                fg_muted: [95, 102, 114, 255],
+                accent: [0, 103, 192, 255],
+                accent_glow: [24, 132, 224, 255],
+                danger: [196, 43, 28, 255],
+                warning: [188, 107, 10, 255],
+                success: [15, 123, 15, 255],
+                wallpaper_top: [216, 234, 252, 255],
+                wallpaper_bottom: [164, 206, 248, 255],
+            },
+            "high_contrast" => Self {
+                id: "high_contrast",
+                label: "Kontras Tinggi (A11y)",
+                is_light: false,
+                bg_base: [0, 0, 0, 255],
+                bg_surface: [10, 10, 10, 255],
+                bg_elevated: [22, 22, 22, 255],
+                border_subtle: [255, 255, 255, 255],
+                fg_primary: [255, 255, 255, 255],
+                fg_muted: [255, 240, 128, 255],
+                accent: [26, 235, 255, 255],
+                accent_glow: [255, 255, 0, 255],
+                danger: [255, 96, 96, 255],
+                warning: [255, 230, 0, 255],
+                success: [64, 255, 128, 255],
+                wallpaper_top: [0, 0, 0, 255],
+                wallpaper_bottom: [8, 8, 16, 255],
+            },
             "nusantara_emerald" => Self {
                 id: "nusantara_emerald",
                 label: "Nusantara Emerald",
                 is_light: false,
-                bg_base: [10, 18, 17, 255],
-                bg_surface: [16, 28, 26, 245],
-                bg_elevated: [24, 42, 38, 250],
-                border_subtle: [42, 74, 66, 255],
-                fg_primary: [232, 246, 240, 255],
-                fg_muted: [142, 176, 165, 255],
+                bg_base: [13, 21, 20, 255],
+                bg_surface: [20, 32, 30, 245],
+                bg_elevated: [28, 46, 42, 250],
+                border_subtle: [46, 78, 70, 255],
+                fg_primary: [236, 248, 243, 255],
+                fg_muted: [150, 182, 172, 255],
                 accent: [16, 185, 129, 255],
                 accent_glow: [52, 211, 153, 255],
                 danger: [239, 68, 68, 255],
                 warning: [245, 158, 11, 255],
                 success: [34, 197, 94, 255],
-                wallpaper_top: [8, 20, 22, 255],
-                wallpaper_bottom: [14, 46, 38, 255],
+                wallpaper_top: [8, 22, 24, 255],
+                wallpaper_bottom: [14, 48, 40, 255],
             },
             "solaris_amber" => Self {
                 id: "solaris_amber",
                 label: "Solaris Amber",
                 is_light: false,
-                bg_base: [17, 14, 12, 255],
-                bg_surface: [28, 23, 19, 245],
-                bg_elevated: [42, 34, 28, 250],
+                bg_base: [18, 15, 13, 255],
+                bg_surface: [29, 24, 20, 245],
+                bg_elevated: [43, 35, 29, 250],
                 border_subtle: [78, 62, 48, 255],
                 fg_primary: [250, 244, 236, 255],
                 fg_muted: [184, 165, 146, 255],
@@ -229,12 +551,12 @@ impl ThemePalette {
                 id: "sakura_crimson",
                 label: "Sakura Crimson",
                 is_light: false,
-                bg_base: [16, 12, 18, 255],
-                bg_surface: [26, 20, 30, 245],
-                bg_elevated: [39, 29, 45, 250],
-                border_subtle: [74, 52, 84, 255],
+                bg_base: [18, 14, 20, 255],
+                bg_surface: [28, 22, 32, 245],
+                bg_elevated: [41, 31, 47, 250],
+                border_subtle: [74, 54, 84, 255],
                 fg_primary: [248, 240, 248, 255],
-                fg_muted: [176, 150, 184, 255],
+                fg_muted: [176, 152, 184, 255],
                 accent: [244, 63, 94, 255],
                 accent_glow: [251, 113, 133, 255],
                 danger: [220, 38, 38, 255],
@@ -245,7 +567,7 @@ impl ThemePalette {
             },
             "breeze_light" => Self {
                 id: "breeze_light",
-                label: "Breeze Plasma Light",
+                label: "Breeze Daylight",
                 is_light: true,
                 bg_base: [239, 242, 247, 255],
                 bg_surface: [250, 251, 253, 246],
@@ -263,12 +585,12 @@ impl ThemePalette {
             },
             "nord_frost" => Self {
                 id: "nord_frost",
-                label: "Nord Frost Plasma",
+                label: "Nord Frost Mica",
                 is_light: false,
-                bg_base: [46, 52, 64, 255],
-                bg_surface: [59, 66, 82, 245],
-                bg_elevated: [67, 76, 94, 250],
-                border_subtle: [92, 106, 130, 255],
+                bg_base: [40, 46, 58, 255],
+                bg_surface: [52, 59, 74, 245],
+                bg_elevated: [63, 72, 90, 250],
+                border_subtle: [88, 102, 126, 255],
                 fg_primary: [236, 239, 244, 255],
                 fg_muted: [176, 188, 206, 255],
                 accent: [136, 192, 208, 255],
@@ -276,12 +598,12 @@ impl ThemePalette {
                 danger: [191, 97, 106, 255],
                 warning: [235, 203, 139, 255],
                 success: [163, 190, 140, 255],
-                wallpaper_top: [38, 44, 56, 255],
-                wallpaper_bottom: [64, 84, 110, 255],
+                wallpaper_top: [34, 40, 52, 255],
+                wallpaper_bottom: [60, 80, 106, 255],
             },
-            _ => Self {
+            "midnight_cyan" => Self {
                 id: "midnight_cyan",
-                label: "Breeze Midnight Cyan",
+                label: "Midnight Cyan",
                 is_light: false,
                 bg_base: [11, 15, 23, 255],
                 bg_surface: [17, 24, 38, 245],
@@ -296,6 +618,24 @@ impl ThemePalette {
                 success: [34, 197, 94, 255],
                 wallpaper_top: [9, 14, 28, 255],
                 wallpaper_bottom: [14, 38, 62, 255],
+            },
+            _ => Self {
+                id: "win11_dark",
+                label: "Windows 11 Dark (Mica)",
+                is_light: false,
+                bg_base: [26, 28, 34, 255],
+                bg_surface: [34, 37, 45, 244],
+                bg_elevated: [45, 49, 60, 250],
+                border_subtle: [66, 72, 88, 255],
+                fg_primary: [245, 247, 250, 255],
+                fg_muted: [164, 172, 186, 255],
+                accent: [96, 205, 255, 255],
+                accent_glow: [0, 120, 212, 255],
+                danger: [255, 99, 97, 255],
+                warning: [252, 200, 66, 255],
+                success: [108, 203, 95, 255],
+                wallpaper_top: [10, 18, 42, 255],
+                wallpaper_bottom: [14, 48, 98, 255],
             },
         }
     }
@@ -327,7 +667,7 @@ impl ConfigWatcher {
     }
 
     pub fn poll(&mut self) -> Option<KarsaConfig> {
-        if self.last_check.elapsed() < Duration::from_secs(1) {
+        if self.last_check.elapsed() < Duration::from_millis(750) {
             return None;
         }
         self.last_check = Instant::now();
@@ -548,19 +888,32 @@ pub fn local_time_hms() -> (u32, u32, u32, String) {
         let now = libc_time_now();
         let mut tm = std::mem::zeroed::<Tm>();
         localtime_r(&now, &mut tm);
-        let day_names = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
-        let mon_names = [
+        let days = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+        let months = [
             "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
         ];
-        let wday = day_names.get(tm.tm_wday as usize).copied().unwrap_or("Sen");
-        let mon = mon_names.get(tm.tm_mon as usize).copied().unwrap_or("Jan");
-        let date_str = format!("{wday}, {:02} {mon} {}", tm.tm_mday, tm.tm_year + 1900);
+        let d_name = days.get(tm.tm_wday as usize).copied().unwrap_or("Hari");
+        let m_name = months.get(tm.tm_mon as usize).copied().unwrap_or("Bln");
+        let date_str = format!("{} {:02} {} {}", d_name, tm.tm_mday, m_name, tm.tm_year + 1900);
         (
             tm.tm_hour as u32,
             tm.tm_min as u32,
             tm.tm_sec as u32,
             date_str,
         )
+    }
+}
+
+pub fn format_clock_hm(hour: u32, min: u32, clock_24h: bool) -> String {
+    if clock_24h {
+        format!("{hour:02}:{min:02}")
+    } else {
+        let suffix = if hour >= 12 { "PM" } else { "AM" };
+        let h12 = match hour % 12 {
+            0 => 12,
+            v => v,
+        };
+        format!("{h12}:{min:02} {suffix}")
     }
 }
 
@@ -608,21 +961,91 @@ pub fn weekday_sun0(year: i32, month: u32, day: u32) -> u32 {
     w.rem_euclid(7) as u32
 }
 
+/// Howard Hinnant civil-to-days algorithm (days relative to 1970-01-01).
+pub fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let mut y = year as i64;
+    let m = month.clamp(1, 12) as i64;
+    let d = day.clamp(1, 31) as i64;
+    if m <= 2 {
+        y -= 1;
+    }
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Javanese 5-day Pasaran cycle (Legi, Pahing, Pon, Wage, Kliwon).
+/// Anchored so 1945-08-17 = Jumat Legi and 1970-01-01 = Kamis Wage.
+pub fn pasaran_jawa_name(year: i32, month: u32, day: u32) -> &'static str {
+    const PASARAN: [&str; 5] = ["Legi", "Pahing", "Pon", "Wage", "Kliwon"];
+    let idx = (days_from_civil(year, month, day) + 3).rem_euclid(5) as usize;
+    PASARAN[idx]
+}
+
 pub fn month_name_id(month: u32) -> &'static str {
-    match month {
-        1 => "Januari",
-        2 => "Februari",
-        3 => "Maret",
-        4 => "April",
-        5 => "Mei",
-        6 => "Juni",
-        7 => "Juli",
-        8 => "Agustus",
-        9 => "September",
-        10 => "Oktober",
-        11 => "November",
-        12 => "Desember",
-        _ => "Bulan",
+    month_name_localized(month, "id")
+}
+
+pub fn month_name_localized(month: u32, lang: &str) -> &'static str {
+    if lang == "en" {
+        match month {
+            1 => "January",
+            2 => "February",
+            3 => "March",
+            4 => "April",
+            5 => "May",
+            6 => "June",
+            7 => "July",
+            8 => "August",
+            9 => "September",
+            10 => "October",
+            11 => "November",
+            12 => "December",
+            _ => "Month",
+        }
+    } else {
+        match month {
+            1 => "Januari",
+            2 => "Februari",
+            3 => "Maret",
+            4 => "April",
+            5 => "Mei",
+            6 => "Juni",
+            7 => "Juli",
+            8 => "Agustus",
+            9 => "September",
+            10 => "Oktober",
+            11 => "November",
+            12 => "Desember",
+            _ => "Bulan",
+        }
+    }
+}
+
+pub fn weekday_name_localized(wday_sun0: u32, lang: &str) -> &'static str {
+    if lang == "en" {
+        match wday_sun0 % 7 {
+            0 => "Sunday",
+            1 => "Monday",
+            2 => "Tuesday",
+            3 => "Wednesday",
+            4 => "Thursday",
+            5 => "Friday",
+            _ => "Saturday",
+        }
+    } else {
+        match wday_sun0 % 7 {
+            0 => "Minggu",
+            1 => "Senin",
+            2 => "Selasa",
+            3 => "Rabu",
+            4 => "Kamis",
+            5 => "Jumat",
+            _ => "Sabtu",
+        }
     }
 }
 
@@ -666,27 +1089,19 @@ mod tests {
 
     #[test]
     fn test_config_roundtrip() {
-        let cfg = KarsaConfig {
-            theme_preset: "breeze_light".to_string(),
-            wallpaper_style: "aurora".to_string(),
-            panel_position: PanelPosition::Top,
-            panel_floating: false,
-            panel_height: 52,
-            show_desktop_widgets: false,
-            brightness_pct: 80,
-            night_light: true,
-            power_profile: "performance".to_string(),
-            hotspot_ssid: "MyHotspot".to_string(),
-            hotspot_password: "secretpassword".to_string(),
-            hotspot_band: "a".to_string(),
-            window_gap: 14,
-            master_ratio: 0.60,
-            default_layout: LayoutMode::Floating,
-            natural_scroll: true,
-            kb_layout: "id".to_string(),
-        };
+        let mut cfg = KarsaConfig::default();
+        cfg.theme_preset = "win11_light".to_string();
+        cfg.wallpaper_style = "nusantara".to_string();
+        cfg.pointer_speed = 0.25;
+        cfg.mouse_primary_right = true;
+        cfg.kb_layout = "id".to_string();
+        cfg.ui_scale_pct = 125;
+        cfg.corner_radius = 12;
+        cfg.clock_24h = false;
         let toml_str = toml::to_string_pretty(&cfg).unwrap();
-        let parsed: KarsaConfig = toml::from_str(&toml_str).unwrap();
+        let parsed: KarsaConfig = toml::from_str::<KarsaConfig>(&toml_str)
+            .unwrap()
+            .sanitized();
         assert_eq!(cfg, parsed);
     }
 
@@ -696,9 +1111,14 @@ mod tests {
             let p = ThemePalette::from_preset(id);
             assert_eq!(p.id, *id);
         }
+        assert!(ThemePalette::from_preset("win11_light").is_light);
         assert!(ThemePalette::from_preset("breeze_light").is_light);
         let fallback = ThemePalette::from_preset("nonexistent");
-        assert_eq!(fallback.id, "midnight_cyan");
+        assert_eq!(fallback.id, "win11_dark");
+
+        let mut hc_cfg = KarsaConfig::default();
+        hc_cfg.high_contrast = true;
+        assert_eq!(hc_cfg.palette().id, "high_contrast");
     }
 
     #[test]
@@ -716,12 +1136,37 @@ mod tests {
     }
 
     #[test]
-    fn test_calendar_math() {
-        // 2024-02 is a leap year (29 days), starts on Thursday (4)
+    fn test_calendar_and_pasaran_jawa() {
         assert_eq!(days_in_month(2024, 2), 29);
         assert_eq!(weekday_sun0(2024, 2, 1), 4);
-        // 2026-12 has 31 days, Dec 1 2026 is Tuesday (2)
         assert_eq!(days_in_month(2026, 12), 31);
         assert_eq!(weekday_sun0(2026, 12, 1), 2);
+
+        // Proklamasi RI: 17 Agustus 1945 = Jumat (5) Legi
+        assert_eq!(weekday_sun0(1945, 8, 17), 5);
+        assert_eq!(pasaran_jawa_name(1945, 8, 17), "Legi");
+        // Unix Epoch: 1 Januari 1970 = Kamis (4) Wage
+        assert_eq!(weekday_sun0(1970, 1, 1), 4);
+        assert_eq!(pasaran_jawa_name(1970, 1, 1), "Wage");
+
+        assert_eq!(format_clock_hm(14, 5, true), "14:05");
+        assert_eq!(format_clock_hm(14, 5, false), "2:05 PM");
+        assert_eq!(format_clock_hm(0, 30, false), "12:30 AM");
+    }
+
+    #[test]
+    fn test_kde_sync_in_temp_home() {
+        let tmp_home = std::env::temp_dir().join("karsa_kde_sync_test");
+        let _ = fs::remove_dir_all(&tmp_home);
+        let mut cfg = KarsaConfig::default();
+        cfg.mouse_primary_right = true;
+        kde_sync::sync_kde_and_shell_configs_in_home(&cfg, &tmp_home).unwrap();
+        let kdeglobals = fs::read_to_string(tmp_home.join(".config/kdeglobals")).unwrap();
+        assert!(kdeglobals.contains("widgetStyle=Breeze"));
+        assert!(kdeglobals.contains("XLbInptLeftHanded=true"));
+        let profile =
+            fs::read_to_string(tmp_home.join(".local/share/konsole/Karsa.profile")).unwrap();
+        assert!(profile.contains("Name=Karsa Fish"));
+        let _ = fs::remove_dir_all(&tmp_home);
     }
 }

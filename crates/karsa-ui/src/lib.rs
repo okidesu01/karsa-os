@@ -1,9 +1,10 @@
 use fontdue::{Font, FontSettings, Metrics};
 use karsa_core::ThemePalette;
 use std::collections::HashMap;
+use std::path::Path;
 use tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, SpreadMode,
-    Stroke, Transform,
+    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapPaint, Point,
+    SpreadMode, Stroke, Transform,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,6 +119,35 @@ impl Canvas {
         Self {
             pixmap: Pixmap::new(w, h).expect("pixmap allocation"),
         }
+    }
+
+    pub fn from_bgra_xrgb(width: u32, height: u32, bgra: &[u8], stride_bytes: usize) -> Self {
+        let mut c = Self::new(width, height);
+        let w = width as usize;
+        let h = height as usize;
+        let dst = c.pixmap.data_mut();
+        for y in 0..h {
+            let s_off = y * stride_bytes;
+            let d_off = y * w * 4;
+            if s_off + w * 4 > bgra.len() {
+                break;
+            }
+            for x in 0..w {
+                let si = s_off + x * 4;
+                let di = d_off + x * 4;
+                dst[di] = bgra[si + 2];
+                dst[di + 1] = bgra[si + 1];
+                dst[di + 2] = bgra[si];
+                dst[di + 3] = 255;
+            }
+        }
+        c
+    }
+
+    pub fn save_png(&self, path: &Path) -> Result<(), String> {
+        self.pixmap
+            .save_png(path)
+            .map_err(|e| format!("Gagal menyimpan PNG: {e}"))
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -236,10 +266,7 @@ impl Canvas {
             return;
         };
         let stops = vec![
-            GradientStop::new(
-                0.0,
-                Color::from_rgba8(top[0], top[1], top[2], top[3]),
-            ),
+            GradientStop::new(0.0, Color::from_rgba8(top[0], top[1], top[2], top[3])),
             GradientStop::new(
                 1.0,
                 Color::from_rgba8(bottom[0], bottom[1], bottom[2], bottom[3]),
@@ -260,12 +287,46 @@ impl Canvas {
     }
 
     pub fn draw_wallpaper(&mut self, pal: &ThemePalette) {
-        self.draw_wallpaper_styled(pal, "geometric");
+        self.draw_wallpaper_styled(pal, "win11_bloom");
     }
 
     pub fn draw_wallpaper_styled(&mut self, pal: &ThemePalette, style: &str) {
+        self.draw_wallpaper_with_image(pal, style, "");
+    }
+
+    pub fn draw_wallpaper_with_image(
+        &mut self,
+        pal: &ThemePalette,
+        style: &str,
+        image_path: &str,
+    ) {
         let w = self.width() as f32;
         let h = self.height() as f32;
+
+        if style == "image" && !image_path.trim().is_empty() {
+            if let Ok(img) = Pixmap::load_png(image_path.trim()) {
+                let sx = (w / img.width().max(1) as f32).max(h / img.height().max(1) as f32);
+                let tx = (w - img.width() as f32 * sx) * 0.5;
+                let ty = (h - img.height() as f32 * sx) * 0.5;
+                let mut p = PixmapPaint::default();
+                p.quality = tiny_skia::FilterQuality::Bilinear;
+                self.pixmap.draw_pixmap(
+                    0,
+                    0,
+                    img.as_ref(),
+                    &p,
+                    Transform::from_scale(sx, sx).post_translate(tx, ty),
+                    None,
+                );
+                return;
+            }
+        }
+
+        if style == "solid" {
+            self.clear(pal.bg_base);
+            return;
+        }
+
         self.fill_linear_gradient(
             Rect::new(0.0, 0.0, w, h),
             pal.wallpaper_top,
@@ -273,10 +334,78 @@ impl Canvas {
         );
 
         match style {
+            "win11_bloom" => {
+                // Iconic Windows 11 Bloom sculptural layered silk petals
+                let cx = w * 0.50;
+                let cy = h * 0.49;
+                let base_r = h.min(w) * 0.34;
+                let petal_outer = if pal.is_light {
+                    [26, 118, 226, 95]
+                } else {
+                    [18, 92, 214, 125]
+                };
+                let petal_mid = [pal.accent_glow[0], pal.accent_glow[1], pal.accent_glow[2], 115];
+                let petal_inner = [pal.accent[0], pal.accent[1], pal.accent[2], 95];
+                let highlight = if pal.is_light {
+                    [255, 255, 255, 110]
+                } else {
+                    [125, 218, 255, 70]
+                };
+
+                // Soft ambient radial halo
+                self.fill_circle(cx, cy, base_r * 1.38, [petal_outer[0], petal_outer[1], petal_outer[2], 38]);
+
+                // 6 sculptural folded bloom lobes
+                let offsets: [(f32, f32, f32, [u8; 4]); 6] = [
+                    (-0.42, -0.24, 0.78, petal_outer),
+                    (0.44, -0.22, 0.76, petal_outer),
+                    (-0.48, 0.24, 0.72, petal_mid),
+                    (0.48, 0.24, 0.72, petal_mid),
+                    (0.0, -0.44, 0.68, petal_inner),
+                    (0.0, 0.36, 0.64, petal_inner),
+                ];
+                for (ox, oy, rad_k, col) in offsets {
+                    let px = cx + base_r * ox;
+                    let py = cy + base_r * oy;
+                    let pr = base_r * rad_k;
+                    self.fill_circle(px, py, pr, col);
+                    self.stroke_circle(px, py, pr, 1.8, highlight);
+                }
+                // Center silk fold core
+                self.fill_circle(cx, cy - base_r * 0.04, base_r * 0.42, highlight);
+                self.fill_circle(
+                    cx,
+                    cy + base_r * 0.06,
+                    base_r * 0.30,
+                    [pal.accent_glow[0], pal.accent_glow[1], pal.accent_glow[2], 150],
+                );
+            }
+            "nusantara" => {
+                // Modern Indonesian Batik Kawung geometric emblem
+                let step = 96.0f32;
+                let motif_col = [pal.accent[0], pal.accent[1], pal.accent[2], 24];
+                let dot_col = [pal.accent_glow[0], pal.accent_glow[1], pal.accent_glow[2], 36];
+                let mut y = step * 0.5;
+                while y < h + step {
+                    let mut x = step * 0.5;
+                    while x < w + step {
+                        self.stroke_circle(x, y, step * 0.42, 1.3, motif_col);
+                        self.fill_circle(x, y, 2.5, dot_col);
+                        x += step;
+                    }
+                    y += step;
+                }
+                self.fill_circle(
+                    w * 0.50,
+                    h * 0.48,
+                    h * 0.30,
+                    [pal.accent[0], pal.accent[1], pal.accent[2], 32],
+                );
+            }
             "aurora" => {
-                let c1 = [pal.accent[0], pal.accent[1], pal.accent[2], 42];
-                let c2 = [pal.accent_glow[0], pal.accent_glow[1], pal.accent_glow[2], 32];
-                let c3 = [pal.success[0], pal.success[1], pal.success[2], 24];
+                let c1 = [pal.accent[0], pal.accent[1], pal.accent[2], 44];
+                let c2 = [pal.accent_glow[0], pal.accent_glow[1], pal.accent_glow[2], 34];
+                let c3 = [pal.success[0], pal.success[1], pal.success[2], 26];
                 self.fill_circle(w * 0.25, h * 0.28, (h * 0.42).max(180.0), c1);
                 self.fill_circle(w * 0.62, h * 0.36, (h * 0.46).max(200.0), c2);
                 self.fill_circle(w * 0.78, h * 0.72, (h * 0.38).max(160.0), c3);
@@ -345,6 +474,45 @@ impl Canvas {
                 }
             }
         }
+    }
+
+    pub fn draw_win11_card(&mut self, r: Rect, pal: &ThemePalette, mica: bool) {
+        let mut fill = pal.bg_surface;
+        fill[3] = if mica { 236 } else { 255 };
+        self.fill_rounded_rect(r, 8.0, fill);
+        self.stroke_rounded_rect(r, 8.0, 1.0, pal.border_subtle);
+    }
+
+    pub fn draw_win11_toggle(&mut self, r: Rect, on: bool, pal: &ThemePalette) {
+        let rad = r.h * 0.5;
+        if on {
+            self.fill_rounded_rect(r, rad, pal.accent);
+            let knob_r = (r.h * 0.32).max(4.0);
+            let cx = r.x + r.w - rad;
+            let cy = r.y + rad;
+            self.fill_circle(cx, cy, knob_r, pal.contrast_on_accent());
+        } else {
+            self.fill_rounded_rect(r, rad, pal.bg_base);
+            self.stroke_rounded_rect(r, rad, 1.4, pal.fg_muted);
+            let knob_r = (r.h * 0.28).max(3.5);
+            let cx = r.x + rad;
+            let cy = r.y + rad;
+            self.fill_circle(cx, cy, knob_r, pal.fg_muted);
+        }
+    }
+
+    pub fn draw_win11_slider(&mut self, r: Rect, ratio_0_1: f32, pal: &ThemePalette) {
+        let t = ratio_0_1.clamp(0.0, 1.0);
+        let cy = r.y + r.h * 0.5;
+        let track = Rect::new(r.x, cy - 2.5, r.w, 5.0);
+        self.fill_rounded_rect(track, 2.5, pal.bg_base);
+        self.stroke_rounded_rect(track, 2.5, 1.0, pal.border_subtle);
+        let fill_w = (r.w * t).max(4.0);
+        self.fill_rounded_rect(Rect::new(r.x, cy - 2.5, fill_w, 5.0), 2.5, pal.accent);
+        let kx = (r.x + r.w * t).clamp(r.x + 7.0, r.x + r.w - 7.0);
+        self.fill_circle(kx, cy, 8.0, pal.bg_elevated);
+        self.stroke_circle(kx, cy, 8.0, 1.4, pal.border_subtle);
+        self.fill_circle(kx, cy, 4.2, pal.accent);
     }
 
     pub fn draw_text(
@@ -442,14 +610,104 @@ impl Canvas {
         pen_x - x
     }
 
+    pub fn draw_icon_win11_start(&mut self, r: Rect, accent: [u8; 4], glow: [u8; 4]) {
+        let gap = (r.w * 0.10).max(1.8);
+        let pad = r.w * 0.10;
+        let sq = ((r.w - 2.0 * pad - gap) * 0.5).max(3.0);
+        let x0 = r.x + pad;
+        let y0 = r.y + pad;
+        self.fill_rounded_rect(Rect::new(x0, y0, sq, sq), 2.2, accent);
+        self.fill_rounded_rect(Rect::new(x0 + sq + gap, y0, sq, sq), 2.2, accent);
+        self.fill_rounded_rect(Rect::new(x0, y0 + sq + gap, sq, sq), 2.2, glow);
+        self.fill_rounded_rect(Rect::new(x0 + sq + gap, y0 + sq + gap, sq, sq), 2.2, glow);
+    }
+
+    pub fn draw_icon_search(&mut self, r: Rect, fg: [u8; 4], accent: [u8; 4]) {
+        let cx = r.x + r.w * 0.44;
+        let cy = r.y + r.h * 0.44;
+        let rad = r.w.min(r.h) * 0.28;
+        self.stroke_circle(cx, cy, rad, 2.0, accent);
+        self.draw_line(
+            cx + rad * 0.72,
+            cy + rad * 0.72,
+            r.x + r.w * 0.84,
+            r.y + r.h * 0.84,
+            2.2,
+            fg,
+        );
+    }
+
+    pub fn draw_icon_taskview(&mut self, r: Rect, fg: [u8; 4], accent: [u8; 4]) {
+        let back = Rect::new(r.x + r.w * 0.28, r.y + r.h * 0.14, r.w * 0.56, r.h * 0.52);
+        self.stroke_rounded_rect(back, 3.0, 1.6, fg);
+        let front = Rect::new(r.x + r.w * 0.12, r.y + r.h * 0.34, r.w * 0.58, r.h * 0.52);
+        self.fill_rounded_rect(front, 3.5, accent);
+    }
+
+    pub fn draw_icon_konsole(&mut self, r: Rect, accent: [u8; 4], fg: [u8; 4]) {
+        self.draw_icon_terminal(r, accent, fg);
+        // Fish tail / shell spark dot in top-right corner
+        self.fill_circle(r.x + r.w * 0.78, r.y + r.h * 0.26, 2.2, [52, 211, 153, 255]);
+    }
+
+    pub fn draw_icon_dolphin(&mut self, r: Rect, accent: [u8; 4]) {
+        let tab = Rect::new(r.x + 1.0, r.y + r.h * 0.14, r.w * 0.42, r.h * 0.22);
+        self.fill_rounded_rect(tab, 3.5, accent);
+        // Subtle white document peeking inside folder
+        self.fill_rounded_rect(
+            Rect::new(r.x + r.w * 0.14, r.y + r.h * 0.22, r.w * 0.72, r.h * 0.22),
+            2.0,
+            [245, 248, 252, 240],
+        );
+        let body = Rect::new(r.x + 1.0, r.y + r.h * 0.30, r.w - 2.0, r.h * 0.58);
+        self.fill_rounded_rect(body, 4.5, accent);
+    }
+
+    pub fn draw_icon_kate(&mut self, r: Rect, accent: [u8; 4], fg: [u8; 4]) {
+        let sheet = Rect::new(r.x + r.w * 0.14, r.y + r.h * 0.08, r.w * 0.72, r.h * 0.84);
+        self.fill_rounded_rect(sheet, 4.0, [30, 38, 54, 255]);
+        self.stroke_rounded_rect(sheet, 4.0, 1.5, accent);
+        self.draw_line(
+            sheet.x + 4.0,
+            sheet.y + sheet.h * 0.32,
+            sheet.x + sheet.w - 5.0,
+            sheet.y + sheet.h * 0.32,
+            1.8,
+            accent,
+        );
+        self.draw_line(
+            sheet.x + 4.0,
+            sheet.y + sheet.h * 0.54,
+            sheet.x + sheet.w * 0.76,
+            sheet.y + sheet.h * 0.54,
+            1.8,
+            fg,
+        );
+        self.draw_line(
+            sheet.x + 4.0,
+            sheet.y + sheet.h * 0.74,
+            sheet.x + sheet.w * 0.56,
+            sheet.y + sheet.h * 0.74,
+            1.8,
+            [252, 200, 66, 255],
+        );
+    }
+
     pub fn draw_icon_terminal(&mut self, r: Rect, accent: [u8; 4], fg: [u8; 4]) {
-        self.fill_rounded_rect(r, 6.0, [20, 26, 38, 255]);
-        self.stroke_rounded_rect(r, 6.0, 1.5, accent);
-        let pad = r.w * 0.25;
+        self.fill_rounded_rect(r, 5.5, [20, 25, 34, 255]);
+        self.stroke_rounded_rect(r, 5.5, 1.5, accent);
+        let pad = r.w * 0.24;
         let cx = r.x + pad;
         let cy = r.y + r.h * 0.36;
         self.draw_line(cx, cy, cx + r.w * 0.18, cy + r.h * 0.14, 2.0, accent);
-        self.draw_line(cx + r.w * 0.18, cy + r.h * 0.14, cx, cy + r.h * 0.28, 2.0, accent);
+        self.draw_line(
+            cx + r.w * 0.18,
+            cy + r.h * 0.14,
+            cx,
+            cy + r.h * 0.28,
+            2.0,
+            accent,
+        );
         self.draw_line(
             cx + r.w * 0.26,
             cy + r.h * 0.28,
@@ -461,20 +719,7 @@ impl Canvas {
     }
 
     pub fn draw_icon_folder(&mut self, r: Rect, color: [u8; 4]) {
-        let tab = Rect::new(r.x, r.y + r.h * 0.12, r.w * 0.44, r.h * 0.22);
-        self.fill_rounded_rect(tab, 3.0, color);
-        let body = Rect::new(r.x, r.y + r.h * 0.24, r.w, r.h * 0.68);
-        self.fill_rounded_rect(body, 4.0, color);
-        let highlight = [
-            color[0].saturating_add(30),
-            color[1].saturating_add(30),
-            color[2].saturating_add(30),
-            255,
-        ];
-        self.fill_rect(
-            Rect::new(r.x + 2.0, r.y + r.h * 0.34, r.w - 4.0, 2.0),
-            highlight,
-        );
+        self.draw_icon_dolphin(r, color);
     }
 
     pub fn draw_icon_file(&mut self, r: Rect, color: [u8; 4], accent: [u8; 4]) {
@@ -508,29 +753,68 @@ impl Canvas {
     }
 
     pub fn draw_icon_karsa(&mut self, r: Rect, accent: [u8; 4], glow: [u8; 4]) {
-        let cx = r.x + r.w * 0.5;
-        let cy = r.y + r.h * 0.5;
-        let rad = r.w.min(r.h) * 0.42;
-        self.stroke_circle(cx, cy, rad, 2.2, accent);
-        self.fill_circle(cx, cy, rad * 0.35, glow);
-        self.draw_line(cx - rad, cy, cx + rad, cy, 1.6, accent);
-        self.draw_line(cx, cy - rad, cx, cy + rad, 1.6, accent);
+        self.draw_icon_win11_start(r, accent, glow);
     }
 
-    pub fn draw_icon_wifi(&mut self, r: Rect, strength_0_4: u8, enabled: bool, accent: [u8; 4], muted: [u8; 4]) {
+    pub fn draw_icon_airplane(
+        &mut self,
+        r: Rect,
+        active: bool,
+        accent: [u8; 4],
+        muted: [u8; 4],
+    ) {
+        let col = if active { accent } else { muted };
+        let cx = r.x + r.w * 0.5;
+        let cy = r.y + r.h * 0.5;
+        self.draw_line(cx, r.y + r.h * 0.16, cx, r.y + r.h * 0.84, 2.2, col);
+        self.draw_line(r.x + r.w * 0.16, cy + 1.5, cx, cy - 2.5, 2.0, col);
+        self.draw_line(cx, cy - 2.5, r.x + r.w * 0.84, cy + 1.5, 2.0, col);
+        self.draw_line(
+            r.x + r.w * 0.34,
+            r.y + r.h * 0.80,
+            r.x + r.w * 0.66,
+            r.y + r.h * 0.80,
+            1.8,
+            col,
+        );
+    }
+
+    pub fn draw_icon_wifi(
+        &mut self,
+        r: Rect,
+        strength_0_4: u8,
+        enabled: bool,
+        accent: [u8; 4],
+        muted: [u8; 4],
+    ) {
         let cx = r.x + r.w * 0.5;
         let by = r.y + r.h * 0.80;
-        let dot_col = if enabled && strength_0_4 > 0 { accent } else { muted };
+        let dot_col = if enabled && strength_0_4 > 0 {
+            accent
+        } else {
+            muted
+        };
         self.fill_circle(cx, by, (r.w * 0.10).max(1.8), dot_col);
         for bar in 1..=3u8 {
-            let col = if enabled && strength_0_4 >= bar { accent } else { muted };
+            let col = if enabled && strength_0_4 >= bar {
+                accent
+            } else {
+                muted
+            };
             let span = r.w * (0.16 * bar as f32);
             let dy = by - r.h * (0.18 * bar as f32);
             self.draw_line(cx - span, dy + 2.0, cx, dy - 1.5, 1.8, col);
             self.draw_line(cx, dy - 1.5, cx + span, dy + 2.0, 1.8, col);
         }
         if !enabled {
-            self.draw_line(r.x + 2.0, r.y + 2.0, r.x + r.w - 2.0, r.y + r.h - 2.0, 1.8, [239, 68, 68, 255]);
+            self.draw_line(
+                r.x + 2.0,
+                r.y + 2.0,
+                r.x + r.w - 2.0,
+                r.y + r.h - 2.0,
+                1.8,
+                [239, 68, 68, 255],
+            );
         }
     }
 
@@ -553,20 +837,58 @@ impl Canvas {
         let dx = r.w * 0.28;
         self.draw_line(cx, top, cx, bot, 1.8, col);
         self.draw_line(cx, top, cx + dx, (top + mid) * 0.5, 1.6, col);
-        self.draw_line(cx + dx, (top + mid) * 0.5, cx - dx * 0.65, mid + r.h * 0.15, 1.6, col);
+        self.draw_line(
+            cx + dx,
+            (top + mid) * 0.5,
+            cx - dx * 0.65,
+            mid + r.h * 0.15,
+            1.6,
+            col,
+        );
         self.draw_line(cx, bot, cx + dx, (mid + bot) * 0.5, 1.6, col);
-        self.draw_line(cx + dx, (mid + bot) * 0.5, cx - dx * 0.65, mid - r.h * 0.15, 1.6, col);
+        self.draw_line(
+            cx + dx,
+            (mid + bot) * 0.5,
+            cx - dx * 0.65,
+            mid - r.h * 0.15,
+            1.6,
+            col,
+        );
     }
 
-    pub fn draw_icon_volume(&mut self, r: Rect, pct: u8, muted: bool, accent: [u8; 4], muted_col: [u8; 4]) {
+    pub fn draw_icon_volume(
+        &mut self,
+        r: Rect,
+        pct: u8,
+        muted: bool,
+        accent: [u8; 4],
+        muted_col: [u8; 4],
+    ) {
         let col = if muted { muted_col } else { accent };
         let bx = r.x + r.w * 0.14;
         let cy = r.y + r.h * 0.50;
         self.fill_rect(Rect::new(bx, cy - r.h * 0.16, r.w * 0.20, r.h * 0.32), col);
-        self.fill_rect(Rect::new(bx + r.w * 0.18, cy - r.h * 0.28, r.w * 0.14, r.h * 0.56), col);
+        self.fill_rect(
+            Rect::new(bx + r.w * 0.18, cy - r.h * 0.28, r.w * 0.14, r.h * 0.56),
+            col,
+        );
         if muted {
-            self.draw_line(r.x + r.w * 0.58, cy - 4.0, r.x + r.w * 0.88, cy + 4.0, 1.8, [239, 68, 68, 255]);
-            self.draw_line(r.x + r.w * 0.88, cy - 4.0, r.x + r.w * 0.58, cy + 4.0, 1.8, [239, 68, 68, 255]);
+            self.draw_line(
+                r.x + r.w * 0.58,
+                cy - 4.0,
+                r.x + r.w * 0.88,
+                cy + 4.0,
+                1.8,
+                [239, 68, 68, 255],
+            );
+            self.draw_line(
+                r.x + r.w * 0.88,
+                cy - 4.0,
+                r.x + r.w * 0.58,
+                cy + 4.0,
+                1.8,
+                [239, 68, 68, 255],
+            );
         } else {
             if pct > 10 {
                 self.draw_line(r.x + r.w * 0.62, cy - 3.0, r.x + r.w * 0.68, cy, 1.7, col);
@@ -583,19 +905,34 @@ impl Canvas {
         let body = Rect::new(r.x + 1.0, r.y + r.h * 0.24, r.w * 0.82, r.h * 0.52);
         self.stroke_rounded_rect(body, 2.5, 1.5, fg);
         self.fill_rect(
-            Rect::new(body.x + body.w, r.y + r.h * 0.38, (r.w * 0.12).max(2.0), r.h * 0.24),
+            Rect::new(
+                body.x + body.w,
+                r.y + r.h * 0.38,
+                (r.w * 0.12).max(2.0),
+                r.h * 0.24,
+            ),
             fg,
         );
         let fill_w = ((body.w - 4.0) * (pct.min(100) as f32 / 100.0)).max(2.0);
-        let fill_col = if pct < 20 { [239, 68, 68, 255] } else { accent };
-        self.fill_rect(Rect::new(body.x + 2.0, body.y + 2.0, fill_w, body.h - 4.0), fill_col);
+        let fill_col = if pct < 20 {
+            [239, 68, 68, 255]
+        } else {
+            accent
+        };
+        self.fill_rect(
+            Rect::new(body.x + 2.0, body.y + 2.0, fill_w, body.h - 4.0),
+            fill_col,
+        );
     }
 
     pub fn draw_icon_bell(&mut self, r: Rect, has_unread: bool, accent: [u8; 4], fg: [u8; 4]) {
         let cx = r.x + r.w * 0.50;
         let dome = Rect::new(r.x + r.w * 0.24, r.y + r.h * 0.18, r.w * 0.52, r.h * 0.50);
         self.fill_rounded_rect(dome, 5.0, fg);
-        self.fill_rect(Rect::new(r.x + r.w * 0.16, r.y + r.h * 0.62, r.w * 0.68, r.h * 0.12), fg);
+        self.fill_rect(
+            Rect::new(r.x + r.w * 0.16, r.y + r.h * 0.62, r.w * 0.68, r.h * 0.12),
+            fg,
+        );
         self.fill_circle(cx, r.y + r.h * 0.80, 2.0, fg);
         if has_unread {
             self.fill_circle(r.x + r.w * 0.78, r.y + r.h * 0.24, 3.2, accent);
@@ -607,14 +944,34 @@ impl Canvas {
         self.stroke_rounded_rect(r, 5.0, 1.4, accent);
         let y0 = r.y + r.h * 0.62;
         self.draw_line(r.x + 3.0, y0, r.x + r.w * 0.34, y0, 1.6, fg);
-        self.draw_line(r.x + r.w * 0.34, y0, r.x + r.w * 0.48, r.y + r.h * 0.24, 1.8, accent);
-        self.draw_line(r.x + r.w * 0.48, r.y + r.h * 0.24, r.x + r.w * 0.64, r.y + r.h * 0.74, 1.8, accent);
-        self.draw_line(r.x + r.w * 0.64, r.y + r.h * 0.74, r.x + r.w - 3.0, y0 - 2.0, 1.6, fg);
+        self.draw_line(
+            r.x + r.w * 0.34,
+            y0,
+            r.x + r.w * 0.48,
+            r.y + r.h * 0.24,
+            1.8,
+            accent,
+        );
+        self.draw_line(
+            r.x + r.w * 0.48,
+            r.y + r.h * 0.24,
+            r.x + r.w * 0.64,
+            r.y + r.h * 0.74,
+            1.8,
+            accent,
+        );
+        self.draw_line(
+            r.x + r.w * 0.64,
+            r.y + r.h * 0.74,
+            r.x + r.w - 3.0,
+            y0 - 2.0,
+            1.6,
+            fg,
+        );
     }
 
     pub fn draw_icon_editor(&mut self, r: Rect, accent: [u8; 4], fg: [u8; 4]) {
-        self.draw_icon_file(r, fg, accent);
-        self.draw_line(r.x + r.w * 0.44, r.y + r.h * 0.76, r.x + r.w * 0.86, r.y + r.h * 0.30, 2.4, accent);
+        self.draw_icon_kate(r, accent, fg);
     }
 
     pub fn draw_icon_lock(&mut self, r: Rect, accent: [u8; 4]) {
@@ -625,14 +982,19 @@ impl Canvas {
     }
 
     pub fn draw_cursor(&mut self, x: f32, y: f32, accent: [u8; 4]) {
+        self.draw_cursor_sized(x, y, 24, accent);
+    }
+
+    pub fn draw_cursor_sized(&mut self, x: f32, y: f32, size_px: u8, accent: [u8; 4]) {
+        let k = (size_px.clamp(20, 48) as f32) / 24.0;
         let mut pb = PathBuilder::new();
         pb.move_to(x, y);
-        pb.line_to(x, y + 18.0);
-        pb.line_to(x + 4.5, y + 13.5);
-        pb.line_to(x + 8.5, y + 21.0);
-        pb.line_to(x + 11.2, y + 19.6);
-        pb.line_to(x + 7.2, y + 12.2);
-        pb.line_to(x + 13.5, y + 12.2);
+        pb.line_to(x, y + 18.0 * k);
+        pb.line_to(x + 4.5 * k, y + 13.5 * k);
+        pb.line_to(x + 8.5 * k, y + 21.0 * k);
+        pb.line_to(x + 11.2 * k, y + 19.6 * k);
+        pb.line_to(x + 7.2 * k, y + 12.2 * k);
+        pb.line_to(x + 13.5 * k, y + 12.2 * k);
         pb.close();
         if let Some(path) = pb.finish() {
             let mut fill = Paint::default();
@@ -645,7 +1007,7 @@ impl Canvas {
             stroke.set_color_rgba8(accent[0], accent[1], accent[2], 255);
             stroke.anti_alias = true;
             let mut st = Stroke::default();
-            st.width = 1.6;
+            st.width = 1.6 * k.sqrt();
             self.pixmap
                 .stroke_path(&path, &stroke, &st, Transform::identity(), None);
         }
@@ -716,15 +1078,35 @@ pub fn blend_rgba(base: [u8; 4], overlay: [u8; 4]) -> [u8; 4] {
     ]
 }
 
-/// Apply software brightness dimming and optional warm Night Light tint to a BGRA buffer.
 pub fn apply_bgra_display_filter(bgra: &mut [u8], brightness_pct: u8, night_light: bool) {
+    apply_bgra_display_filter_ext(bgra, brightness_pct, night_light, 45);
+}
+
+/// Apply software brightness dimming and variable warm Night Light tint (`10..=100`) to a BGRA buffer.
+pub fn apply_bgra_display_filter_ext(
+    bgra: &mut [u8],
+    brightness_pct: u8,
+    night_light: bool,
+    night_light_strength: u8,
+) {
     let pct = brightness_pct.clamp(25, 100);
     if pct == 100 && !night_light {
         return;
     }
     let scale = (pct as u32 * 256) / 100;
-    let b_scale = if night_light { (scale * 195) / 256 } else { scale };
-    let g_scale = if night_light { (scale * 230) / 256 } else { scale };
+    let strength = night_light_strength.clamp(10, 100) as u32;
+    let b_drop = (strength * 96) / 100; // up to -96/256 blue
+    let g_drop = (strength * 38) / 100; // up to -38/256 green
+    let b_scale = if night_light {
+        (scale * (256 - b_drop)) / 256
+    } else {
+        scale
+    };
+    let g_scale = if night_light {
+        (scale * (256 - g_drop)) / 256
+    } else {
+        scale
+    };
     let r_scale = scale;
 
     for px in bgra.chunks_exact_mut(4) {

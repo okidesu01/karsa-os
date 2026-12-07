@@ -2,7 +2,7 @@ use drm::buffer::{Buffer, DrmFourcc};
 use drm::control::dumbbuffer::DumbBuffer;
 use drm::control::{connector, crtc, framebuffer, ClipRect, Device as ControlDevice, Mode};
 use drm::Device as BasicDevice;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 pub struct DrmCard(OwnedFd);
@@ -43,6 +43,7 @@ pub struct DrmOutputScanout {
     mode: Mode,
     width: u32,
     height: u32,
+    preferred_res: String,
     slots: [BufferSlot; 2],
     front_idx: usize,
     needs_modeset: bool,
@@ -67,12 +68,13 @@ impl DrmOutputScanout {
 
     pub fn from_card(card: DrmCard) -> Result<Self, String> {
         let _ = BasicDevice::acquire_master_lock(&card);
-        let (connector, crtc, mode) = pick_output(&card)?;
+        let (connector, crtc, mode, conn_label, mode_list) = pick_output(&card, "auto")?;
         let (w, h) = mode.size();
         let width = w as u32;
         let height = h as u32;
         let slot0 = alloc_slot(&card, width, height)?;
         let slot1 = alloc_slot(&card, width, height)?;
+        export_display_info(&conn_label, width, height, &mode_list);
         Ok(Self {
             card,
             connector,
@@ -80,6 +82,7 @@ impl DrmOutputScanout {
             mode,
             width,
             height,
+            preferred_res: "auto".to_string(),
             slots: [slot0, slot1],
             front_idx: 0,
             needs_modeset: true,
@@ -92,6 +95,15 @@ impl DrmOutputScanout {
 
     pub fn raw_fd(&self) -> i32 {
         self.card.as_fd().as_raw_fd()
+    }
+
+    pub fn set_preferred_resolution(&mut self, pref: &str) -> Option<(u32, u32)> {
+        let clean = pref.trim();
+        if clean == self.preferred_res {
+            return None;
+        }
+        self.preferred_res = clean.to_string();
+        self.reprobe_internal(true)
     }
 
     pub fn present_rgba(&mut self, rgba_pixels: &[u8]) -> Result<(), String> {
@@ -128,7 +140,11 @@ impl DrmOutputScanout {
         self.commit_fb(fb, back_idx)
     }
 
-    pub fn present_bgra(&mut self, bgra_pixels: &[u8], src_stride_bytes: usize) -> Result<(), String> {
+    pub fn present_bgra(
+        &mut self,
+        bgra_pixels: &[u8],
+        src_stride_bytes: usize,
+    ) -> Result<(), String> {
         let back_idx = 1 - self.front_idx;
         let w = self.width as usize;
         let h = self.height as usize;
@@ -186,14 +202,32 @@ impl DrmOutputScanout {
     }
 
     pub fn reprobe_if_changed(&mut self) -> Option<(u32, u32)> {
-        let Ok((conn, crtc, mode)) = pick_output(&self.card) else {
+        self.reprobe_internal(false)
+    }
+
+    fn reprobe_internal(&mut self, force_check: bool) -> Option<(u32, u32)> {
+        let Ok((conn, crtc, mode, conn_label, mode_list)) =
+            pick_output(&self.card, &self.preferred_res)
+        else {
             return None;
         };
         let (w, h) = mode.size();
         let new_w = w as u32;
         let new_h = h as u32;
-        if conn == self.connector && crtc == self.crtc && new_w == self.width && new_h == self.height
+        if !force_check
+            && conn == self.connector
+            && crtc == self.crtc
+            && new_w == self.width
+            && new_h == self.height
         {
+            return None;
+        }
+        if conn == self.connector
+            && crtc == self.crtc
+            && new_w == self.width
+            && new_h == self.height
+        {
+            export_display_info(&conn_label, new_w, new_h, &mode_list);
             return None;
         }
         let Ok(slot0) = alloc_slot(&self.card, new_w, new_h) else {
@@ -217,6 +251,7 @@ impl DrmOutputScanout {
         self.height = new_h;
         self.front_idx = 0;
         self.needs_modeset = true;
+        export_display_info(&conn_label, new_w, new_h, &mode_list);
         Some((new_w, new_h))
     }
 
@@ -229,6 +264,19 @@ impl DrmOutputScanout {
     }
 }
 
+fn export_display_info(conn_label: &str, w: u32, h: u32, modes: &[String]) {
+    let body = format!(
+        "connector={conn_label}\ncurrent={w}x{h}\nmodes={}\n",
+        modes.join(",")
+    );
+    if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR") {
+        if !rt.is_empty() {
+            let _ = fs::write(format!("{rt}/karsa-displays.txt"), &body);
+        }
+    }
+    let _ = fs::write("/tmp/karsa-displays.txt", body);
+}
+
 fn alloc_slot(card: &DrmCard, width: u32, height: u32) -> Result<BufferSlot, String> {
     let dumb = card
         .create_dumb_buffer((width, height), DrmFourcc::Xrgb8888, 32)
@@ -239,7 +287,10 @@ fn alloc_slot(card: &DrmCard, width: u32, height: u32) -> Result<BufferSlot, Str
     Ok(BufferSlot { dumb, fb })
 }
 
-fn pick_output(card: &DrmCard) -> Result<(connector::Handle, crtc::Handle, Mode), String> {
+fn pick_output(
+    card: &DrmCard,
+    pref: &str,
+) -> Result<(connector::Handle, crtc::Handle, Mode, String, Vec<String>), String> {
     let res = card
         .resource_handles()
         .map_err(|e| format!("resource_handles gagal: {e}"))?;
@@ -251,22 +302,49 @@ fn pick_output(card: &DrmCard) -> Result<(connector::Handle, crtc::Handle, Mode)
         if info.state() != connector::State::Connected || info.modes().is_empty() {
             continue;
         }
-        let mode = select_mode(info.modes());
-        let crtc_h = find_crtc(card, &res, &info).ok_or_else(|| "CRTC tidak tersedia".to_string())?;
-        return Ok((conn_h, crtc_h, mode));
+        let conn_label = format!("{:?}-{}", info.interface(), info.interface_id());
+        let mut mode_list = Vec::new();
+        for m in info.modes() {
+            let (mw, mh) = m.size();
+            let s = format!("{mw}x{mh}");
+            if !mode_list.iter().any(|x| x == &s) {
+                mode_list.push(s);
+            }
+        }
+        let mode = select_mode(info.modes(), pref);
+        let crtc_h =
+            find_crtc(card, &res, &info).ok_or_else(|| "CRTC tidak tersedia".to_string())?;
+        return Ok((conn_h, crtc_h, mode, conn_label, mode_list));
     }
 
     Err("Tidak ada konektor DRM yang terhubung".to_string())
 }
 
-fn select_mode(modes: &[Mode]) -> Mode {
-    if let Some(pref) = modes
+fn parse_wh(pref: &str) -> Option<(u16, u16)> {
+    let (ws, hs) = pref.split_once('x')?;
+    let w = ws.trim().parse::<u16>().ok()?;
+    let h = hs.trim().parse::<u16>().ok()?;
+    Some((w, h))
+}
+
+fn select_mode(modes: &[Mode], pref: &str) -> Mode {
+    if pref != "auto" {
+        if let Some(target_wh) = parse_wh(pref) {
+            if let Some(m) = modes.iter().find(|m| m.size() == target_wh) {
+                return *m;
+            }
+        }
+    }
+    if let Some(pref_m) = modes
         .iter()
         .find(|m| m.mode_type().contains(drm::control::ModeTypeFlags::PREFERRED))
     {
-        return *pref;
+        return *pref_m;
     }
-    if let Some(m1280) = modes.iter().find(|m| m.size() == (1280, 800) || m.size() == (1280, 720)) {
+    if let Some(m1280) = modes
+        .iter()
+        .find(|m| m.size() == (1280, 800) || m.size() == (1280, 720))
+    {
         return *m1280;
     }
     modes

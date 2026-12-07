@@ -7,11 +7,8 @@ members = [
     "crates/karsa-client",
     "crates/karsa-dm",
     "crates/karsa-compositor",
-    "crates/karsa-term",
-    "crates/karsa-files",
     "crates/karsa-settings",
     "crates/karsa-monitor",
-    "crates/karsa-editor",
 ]
 
 [workspace.package]
@@ -43,7 +40,6 @@ smithay = { version = "0.7", default-features = false, features = [
     "renderer_pixman",
 ] }
 smithay-client-toolkit = "0.21"
-vte = "0.15"
 log = "0.4"
 env_logger = "0.11"
 

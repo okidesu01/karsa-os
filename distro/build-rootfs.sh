@@ -32,7 +32,7 @@ EOF
 mount -t proc /proc "${CHROOT}/proc"
 mount -t sysfs /sys "${CHROOT}/sys"
 
-echo "[2/7] Installing kernel, live-boot, Wayland/DRM/seatd, VMware guest tools & CLI utilities..."
+echo "[2/7] Installing kernel, Wayland/DRM/seatd, KDE apps (Konsole+Fish, Dolphin, Kate) & system services..."
 cat > "${CHROOT}/usr/sbin/policy-rc.d" <<'EOF'
 #!/bin/sh
 exit 101
@@ -45,10 +45,14 @@ chroot "${CHROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-in
     live-boot \
     live-boot-initramfs-tools \
     systemd-sysv \
+    systemd-timesyncd \
     initramfs-tools \
     kmod \
     udev \
     dbus \
+    dbus-user-session \
+    polkitd \
+    xdg-desktop-portal \
     seatd \
     libseat1 \
     libinput10 \
@@ -61,8 +65,20 @@ chroot "${CHROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-in
     libwayland-cursor0 \
     libxkbcommon0 \
     xkb-data \
+    fontconfig \
     fonts-dejavu-core \
+    fonts-noto-core \
+    fonts-liberation2 \
     libcrypt1 \
+    konsole \
+    fish \
+    dolphin \
+    kio-extras \
+    kate \
+    qtwayland5 \
+    kde-style-breeze \
+    plasma-integration \
+    breeze-icon-theme \
     open-vm-tools \
     open-vm-tools-desktop \
     pciutils \
@@ -101,12 +117,12 @@ chroot "${CHROOT}" env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-in
 
 rm -f "${CHROOT}/usr/sbin/policy-rc.d"
 
-echo "[3/7] Configuring KarsaOS identity, users, seatd, and karsa-dm systemd unit..."
+echo "[3/7] Configuring KarsaOS identity, Fish Shell, Konsole profile, Polkit rules & karsa-dm..."
 cat > "${CHROOT}/etc/os-release" <<'EOF'
 PRETTY_NAME="KarsaOS 1.0 (Nusantara)"
 NAME="KarsaOS"
 VERSION_ID="1.0"
-VERSION="1.0 (Nusantara)"
+VERSION="1.0 (Nusantara — Windows 11 Modern Edition)"
 VERSION_CODENAME=bookworm
 ID=karsaos
 ID_LIKE=debian
@@ -121,36 +137,102 @@ cat > "${CHROOT}/etc/hosts" <<'EOF'
 EOF
 
 sed -i 's/# en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' "${CHROOT}/etc/locale.gen" || true
-echo "en_US.UTF-8 UTF-8" >> "${CHROOT}/etc/locale.gen"
+sed -i 's/# id_ID.UTF-8 UTF-8/id_ID.UTF-8 UTF-8/' "${CHROOT}/etc/locale.gen" || true
+grep -q "^en_US.UTF-8" "${CHROOT}/etc/locale.gen" || echo "en_US.UTF-8 UTF-8" >> "${CHROOT}/etc/locale.gen"
+grep -q "^id_ID.UTF-8" "${CHROOT}/etc/locale.gen" || echo "id_ID.UTF-8 UTF-8" >> "${CHROOT}/etc/locale.gen"
 chroot "${CHROOT}" locale-gen || true
 ln -sf /usr/share/zoneinfo/Asia/Jakarta "${CHROOT}/etc/localtime"
 echo "Asia/Jakarta" > "${CHROOT}/etc/timezone"
 
-chroot "${CHROOT}" useradd -m -s /bin/bash -G sudo,video,render,input,audio,netdev,plugdev karsa || true
+chroot "${CHROOT}" useradd -m -s /usr/bin/fish -G sudo,video,render,input,audio,netdev,plugdev karsa || true
+chroot "${CHROOT}" chsh -s /usr/bin/fish karsa || true
 chroot "${CHROOT}" usermod -aG bluetooth karsa || true
 echo "karsa:karsa" | chroot "${CHROOT}" chpasswd
 echo "root:karsa" | chroot "${CHROOT}" chpasswd
 echo "karsa ALL=(ALL) NOPASSWD:ALL" > "${CHROOT}/etc/sudoers.d/karsa"
 chmod 0440 "${CHROOT}/etc/sudoers.d/karsa"
 
-mkdir -p "${CHROOT}/home/karsa/Desktop" "${CHROOT}/home/karsa/Dokumen" "${CHROOT}/home/karsa/Unduhan" "${CHROOT}/home/karsa/.config/karsa"
+# Polkit rules so NetworkManager, BlueZ, timedatectl, hostnamectl & Dolphin storage mounts work smoothly
+mkdir -p "${CHROOT}/etc/polkit-1/rules.d"
+cat > "${CHROOT}/etc/polkit-1/rules.d/50-karsa-desktop.rules" <<'EOF'
+polkit.addRule(function(action, subject) {
+    if ((action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+         action.id.indexOf("org.bluez.") === 0 ||
+         action.id.indexOf("org.freedesktop.timedate1.") === 0 ||
+         action.id.indexOf("org.freedesktop.hostname1.") === 0 ||
+         action.id.indexOf("org.freedesktop.udisks2.") === 0 ||
+         action.id.indexOf("org.freedesktop.login1.") === 0) &&
+        (subject.isInGroup("sudo") || subject.isInGroup("netdev"))) {
+        return polkit.Result.YES;
+    }
+});
+EOF
+
+mkdir -p \
+    "${CHROOT}/home/karsa/Desktop" \
+    "${CHROOT}/home/karsa/Dokumen" \
+    "${CHROOT}/home/karsa/Unduhan" \
+    "${CHROOT}/home/karsa/Pictures" \
+    "${CHROOT}/home/karsa/.config/karsa" \
+    "${CHROOT}/home/karsa/.config/fish" \
+    "${CHROOT}/home/karsa/.local/share/konsole"
 
 cat > "${CHROOT}/home/karsa/Dokumen/Selamat-Datang-KarsaOS.md" <<'EOF'
 # Selamat Datang di KarsaOS 1.0 ("Nusantara")
 
-KarsaOS adalah distro Linux pribadi berbasis **Debian 12 (Bookworm)** dengan
-**KarsaDE**, sebuah Desktop Environment Wayland yang ditulis dari nol dalam **Rust**.
+KarsaOS menggunakan **KarsaDE Windows 11 Modern Edition** berbasis Wayland yang ditulis dalam **Rust**, dipadukan dengan aplikasi inti KDE **Konsole (`fish`)**, **Dolphin**, dan **Kate**.
 
-## Pintasan Penting KarsaDE
-- `Super` atau `Alt + Spasi` : Buka Karsa Command Center (`=hitung`, `!shell`)
-- `Super + Enter`            : Buka Karsa Terminal (`Super+Shift+Enter`: Swap Master)
-- `Super + E`                : Buka Karsa Berkas (File Manager)
-- `Super + I`                : Buka Karsa Pengaturan (Tema & Hybrid WM)
-- `Super + Spasi`            : Ganti mode workspace Tiling <-> Floating
-- `Super + F` / `Super + M`  : Toggle Floating / Maximize jendela aktif
-- `Super + 1..4`             : Pindah Workspace 1..4
-- `Super + Q`                : Tutup jendela aktif
-- `Super + Shift + E`        : Logout kembali ke KarsaDM
+## Pintasan Penting Windows 11 KarsaDE
+- `Super (Win)` / `Alt + Spasi` : Buka Start Menu Terpusat & Pencarian Cepat (`=hitung`, `!fish`)
+- `Win + Enter`                 : Buka Terminal **Konsole** dengan **Fish Shell**
+- `Win + E`                     : Buka **Dolphin** File Manager
+- `Win + K`                     : Buka **Kate** Text Editor
+- `Win + I`                     : Buka **Pengaturan Sistem** (17 Modul Lengkap)
+- `Win + Z` / `Win + Panah`     : Snap Layouts Windows 11 (`50|50`, `67|33`, `3-kolom`, `2x2`)
+- `Win + Tab` / `Win + 1..4`    : Task View & Pindah Desktop Virtual `1..4`
+- `Win + A` / `Win + N`         : Quick Settings & Pusat Notifikasi + Kalender Pasaran Jawa
+- `Win + Spasi`                 : Ganti Tata Letak Keyboard (`US` <-> `ID`)
+- `Win + L` / `Print`           : Kunci Layar PAM & Simpan Screenshot PNG ke `~/Pictures`
+EOF
+
+cat > "${CHROOT}/home/karsa/.config/fish/config.fish" <<'EOF'
+# KarsaOS 1.0 ("Nusantara") — Fish Shell Configuration
+if status is-interactive
+    set -g fish_greeting ""
+    printf "\033[1;36m❖ KarsaOS 1.0 (Nusantara)\033[0m — KarsaDE Windows 11 Modern • Debian 12 Bookworm\n"
+    printf "  Pintasan: Win+I (17 Pengaturan), Win+E (Dolphin), Win+K (Kate), Win+Z (Snap)\n\n"
+    alias ll="ls -lah --color=auto"
+end
+EOF
+
+cat > "${CHROOT}/home/karsa/.local/share/konsole/Karsa.profile" <<'EOF'
+[Appearance]
+ColorScheme=Breeze
+Font=DejaVu Sans Mono,11,-1,5,50,0,0,0,0,0
+LineSpacing=1
+
+[General]
+Command=/usr/bin/fish
+Name=Karsa Fish
+Parent=FALLBACK/
+TerminalMargin=8
+
+[Scrolling]
+HistoryMode=1
+HistorySize=10000
+EOF
+
+cat > "${CHROOT}/home/karsa/.config/konsolerc" <<'EOF'
+[Desktop Entry]
+DefaultProfile=Karsa.profile
+
+[KonsoleWindow]
+RememberWindowSize=true
+ShowMenuBarByDefault=false
+
+[TabBar]
+TabBarPosition=Top
+TabBarVisibility=ShowTabBarWhenNeeded
 EOF
 
 cat > "${CHROOT}/home/karsa/.bashrc" <<'EOF'
@@ -158,16 +240,9 @@ case $- in
     *i*) ;;
       *) return;;
 esac
-
 export PS1='\[\033[1;36m\]karsa@karsa-os\[\033[0m\]:\[\033[1;34m\]\w\[\033[0m\]$ '
 alias ls='ls --color=auto'
 alias ll='ls -lah'
-
-if [ -z "${KARSA_BANNER_SHOWN:-}" ]; then
-    export KARSA_BANNER_SHOWN=1
-    printf '\033[1;36m  ✦ KarsaOS 1.0 "Nusantara"\033[0m  |  Debian 12 Bookworm  |  Rust Wayland (KarsaDE)\n'
-    printf '  Kernel: %s  |  Pintasan: Super (Command), Super+E (Berkas), Super+I (Pengaturan)\n\n' "$(uname -r)"
-fi
 EOF
 
 chroot "${CHROOT}" chown -R 1000:1000 /home/karsa
@@ -183,7 +258,7 @@ EOF
 
 cat > "${CHROOT}/etc/systemd/system/karsa-dm.service" <<'EOF'
 [Unit]
-Description=KarsaOS Rust Graphical Display Manager
+Description=KarsaOS Rust Graphical Display Manager (Windows 11 Modern)
 After=systemd-user-sessions.service systemd-udevd.service seatd.service dbus.service
 Wants=seatd.service
 
@@ -210,9 +285,9 @@ ln -sf /lib/systemd/system/NetworkManager.service "${CHROOT}/etc/systemd/system/
 ln -sf /lib/systemd/system/bluetooth.service "${CHROOT}/etc/systemd/system/multi-user.target.wants/bluetooth.service"
 ln -sf /lib/systemd/system/open-vm-tools.service "${CHROOT}/etc/systemd/system/multi-user.target.wants/open-vm-tools.service"
 
-echo "[4/7] Installing KarsaDE Rust binaries & verifying dynamic libraries..."
+echo "[4/7] Installing KarsaDE Rust binaries & verifying dynamic libraries + KDE core apps..."
 BIN_DIR="${WORKSPACE}/target/release"
-for bin in karsa-dm karsa-compositor karsa-term karsa-files karsa-settings karsa-monitor karsa-editor; do
+for bin in karsa-dm karsa-compositor karsa-settings karsa-monitor; do
     cp -v "${BIN_DIR}/${bin}" "${CHROOT}/usr/local/bin/${bin}"
     chmod 0755 "${CHROOT}/usr/local/bin/${bin}"
 done
@@ -224,6 +299,12 @@ for b in /usr/local/bin/karsa-*; do
     ldd "$b"
     if ldd "$b" | grep -q "not found"; then
         echo "ERROR: missing shared library for $b"
+        exit 1
+    fi
+done
+for app in /usr/bin/konsole /usr/bin/fish /usr/bin/dolphin /usr/bin/kate; do
+    if [ ! -x "$app" ]; then
+        echo "ERROR: expected core desktop application missing: $app"
         exit 1
     fi
 done
@@ -258,7 +339,7 @@ cat > "${ISO_DIR}/boot/grub/grub.cfg" <<'EOF'
 set default=0
 set timeout=3
 
-menuentry "KarsaOS 1.0 (Nusantara) - Live KarsaDE (Wayland Rust)" {
+menuentry "KarsaOS 1.0 (Nusantara) - Live KarsaDE Windows 11 Modern (Wayland Rust)" {
     linux /live/vmlinuz boot=live components quiet
     initrd /live/initrd.img
 }

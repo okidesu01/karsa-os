@@ -1,29 +1,38 @@
-# KarsaOS 1.0 ("Nusantara") — KarsaDE Plasma 2.0
+# KarsaOS 1.0 ("Nusantara") — KarsaDE Windows 11 Modern Edition
 
-Distro Linux pribadi berbasis **Debian 12 (Bookworm)** dengan **KarsaDE Plasma 2.0**, sebuah Desktop Environment Wayland bergaya KDE Plasma lengkap yang ditulis dari nol menggunakan **Rust** (11 crate, tanpa dependency GUI pihak ketiga).
+Distro Linux pribadi berbasis **Debian 12 (Bookworm) `amd64`** dengan **KarsaDE Windows 11 Modern Edition**, sebuah Desktop Environment Wayland kustom yang ditulis menggunakan **Rust** (`Smithay 0.7`, `tiny-skia`, `fontdue`, `libinput`, `DRM/KMS`) dengan pola arsitektur modular terinspirasi `kde/plasma-desktop`, dipadukan langsung dengan aplikasi inti KDE **Konsole (`fish`)**, **Dolphin**, dan **Kate**.
 
-## Fitur Lengkap KarsaDE Plasma 2.0
+## Fitur Utama KarsaDE Windows 11 Modern
 
-- **Plasma Panel Terpadu** (bisa di bawah/atas, mode *Floating Pill* atau *Docked*, tinggi 40–56px):
-  - **Kickoff Application Menu (`✦`)** dengan pencarian aplikasi, kalkulator cepat (`=`), dan eksekusi shell (`!`).
-  - **Pinned Quick Launchers** & **Live Task Manager** (klik untuk fokus/minimize/restore).
-  - **Workspace Pager (`1..4`)** & tombol cepat **Hybrid WM (`⊞ Tile` ↔ `❐ Float`)**.
-  - **System Tray Interaktif**:
-    - **Wi-Fi & Hotspot (`nmcli`)**: toggle Wi-Fi, pindai SSID, hubung dengan sandi inline, serta aktifkan/matikan **Hotspot Wi-Fi Pribadi**.
-    - **Bluetooth (`bluez` / `bluetoothctl`)**: nyalakan radio, mode *Discoverable*, pindai, *pair & connect* perangkat.
-    - **Audio (`PipeWire` / `wpctl` / `pactl` / `amixer`)**: slider volume interaktif & mute instan.
-    - **Daya & Kecerahan**: slider kecerahan (hardware + software), **Night Light** filter hangat, profil daya, Kunci Layar, Reboot/Poweroff.
-    - **Pusat Notifikasi** + toast notifikasi melayang otomatis.
-    - **Jam & Kalender Bulanan Interaktif** + tombol **Show Desktop**.
-- **Plasmoid Widget Desktop**: kartu Jam Digital + grafik CPU/RAM/Jaringan langsung di wallpaper.
-- **Lock Screen Wayland**: kunci layar (`Super+Shift+L`) dengan verifikasi sandi `unix_chkpwd`.
-- **6 Tema Plasma** (*Breeze Midnight Cyan*, *Breeze Plasma Light*, *Nusantara Emerald*, *Solaris Amber*, *Sakura Crimson*, *Nord Frost*) + **4 Gaya Wallpaper Prosedural**.
-- **Aplikasi Rust Bawaan**:
-  - `karsa-settings`: **System Settings 10 Modul** (Wi-Fi, Hotspot, Bluetooth, Audio, Layar, Tema & Wallpaper, Panel & WM, Daya, Input & Zona Waktu, Tentang & Layanan).
-  - `karsa-term`: Terminal emulator PTY (`openpty` + `vte`, *scrollback* 2000 baris, 24-bit color).
-  - `karsa-files`: File manager 3-kolom dengan bookmark & pratinjau berkas teks.
-  - `karsa-editor`: Editor teks & kode bergaya Kate (`Ctrl+S` simpan, `Ctrl+N` baru, line numbers).
-  - `karsa-monitor`: System Monitor dengan grafik riwayat CPU/RAM real-time, disk usage, dan manajemen proses (`/proc` + Kill).
+- **Shell Desktop Bergaya Windows 11 Modern (Mica & Acrylic)**:
+  - **Taskbar Terpusat (`48px`)**: tombol Start 4-kotak, Search pill, Task View (`Win+Tab`), aplikasi tersemat (**Konsole Fish**, **Dolphin**, **Kate**, **Pengaturan**, **Monitor Sistem**) dengan *indicator pill* bawah khas Windows 11, indikator tata letak keyboard (`US`/`ID`), pill **Quick Settings Terpadu** (`📶 🔊 🔋`), jam 2-baris + tanggal, serta *Show Desktop sliver*.
+  - **Start Menu Mengambang Terpusat (`580×532`)**: pencarian instan aplikasi & ke-17 modul pengaturan, kalkulator cepat (`= 1024*8`), eksekusi Fish Shell (`! perintah`), profil pengguna, serta tombol Kunci/Keluar/Reboot/Matikan.
+  - **Snap Layouts Windows 11 (`Win+Z`, tombol `⊞` di jendela, klik-kanan tombol Maximize, & *Edge-Drag*)**: kisi penataan cepat `50|50`, `67|33`, `3-kolom`, dan `4-kuadran`, ditambah opsi **Hybrid Master-Stack Tiling (`Win+T`)**.
+  - **Quick Settings Flyout (`Win+A`) & Pusat Notifikasi + Kalender (`Win+N`)**: 6 ubin aksi cepat (Wi-Fi + pemindai SSID, Bluetooth + pairing, Mode Pesawat, Mobile Hotspot, Cahaya Malam, Jangan Ganggu), slider Volume & Kecerahan, serta Kalender Bulanan lengkap dengan **Siklus Pasaran Jawa** (*Legi, Pahing, Pon, Wage, Kliwon*).
+  - **Layar Masuk (`karsa-dm`) & Kunci Layar (`Win+L`)**: tampilan jam hero Windows 11 dengan verifikasi kata sandi PAM `unix_chkpwd` tanpa sandi *hardcode*, serta tangkapan layar PNG (`Print` → `~/Pictures/`).
+- **System Settings Lengkap — 17 Modul (`karsa-settings` / `Win+I`)**:
+  1. **Mouse & Touchpad** — tombol utama kiri/kanan, kecepatan akselerasi `libinput`, ukuran kursor, *tap-to-click*, *two-finger scroll*, *natural scroll*, & *palm rejection (DWT)*.
+  2. **Keyboard** — tata letak XKB (`US`/`ID`/`GB`/`DE`), *repeat delay & rate*, OSD Caps/Num Lock, kotak uji ketik & daftar pintasan Windows 11.
+  3. **Sound** — volume & mute speaker output, volume & mute mikrofon input (`PipeWire`/`PulseAudio`/`ALSA`), efek suara notifikasi, & mixer aliran audio aplikasi.
+  4. **Display & Monitor** — deteksi konektor & ganti resolusi layar DRM/KMS secara langsung, skala UI (`100%`/`125%`/`150%`), orientasi layar, kecerahan, & filter hangat **Cahaya Malam** dengan slider intensitas.
+  5. **Aksesibilitas** — tema Kontras Tinggi, skala teks (`100%–175%`), perbesaran layar, kurangi transparansi Mica, kurangi animasi, *Sticky Keys*, *Slow Keys*, & *Visual Bell*.
+  6. **Bluetooth** — daya adapter BlueZ, mode *Discoverable*, pemindaian perangkat, *pair/connect/disconnect/remove*.
+  7. **Wi-Fi & Internet** — status IPv4 `NetworkManager`, Mode Pesawat (`rfkill`), pemindai & koneksi Wi-Fi WPA2/WPA3, **Mobile Hotspot** (`2.4 GHz`/`5 GHz`), & pilihan DNS (*Auto/Cloudflare/Google/Quad9*).
+  8. **Wallpaper** — pratinjau desktop langsung, tema *Windows 11 Dark/Light Mica* & palet Nusantara, gaya *Windows 11 Bloom*, *Batik Nusantara*, serta pemilih berkas gambar **PNG kustom**.
+  9. **Teks & Font** — pemilih font antarmuka & monospace (otomatis tersinkron ke **Konsole Fish**, **Kate**, **Dolphin**, & Fontconfig), ukuran font dasar, anti-aliasing RGB, & tingkat hinting.
+  10. **Notifikasi** — sakelar utama, *Jangan Ganggu (DND)*, aturan layar kunci/layar penuh, serta izin notifikasi per aplikasi (*Dolphin, Kate, Konsole, Sistem*).
+  11. **Pengelolaan Jendela** — mode *Floating Modern* vs *Hybrid Tiling*, *Snap Windows*, *Snap Layouts*, radius sudut membulat (`0–14 px`), *window gap*, *focus follows mouse*, & perataan Taskbar (*Tengah / Kiri*).
+  12. **Penguncian Layar** — batas waktu kunci otomatis saat *idle*, kewajiban sandi PAM, wallpaper layar kunci, & visibilitas jam/status baterai.
+  13. **Perizinan Aplikasi** — kontrol privasi akses kamera, mikrofon (otomatis mute perangkat saat dicabut), rekam layar Wayland Portal, lokasi, & aplikasi latar belakang.
+  14. **Wilayah & Bahasa** — bahasa antarmuka (*Bahasa Indonesia* / *English* secara *live*) & format regional (`id_ID.UTF-8` / `en_US.UTF-8`).
+  15. **Tanggal & Waktu** — sinkronisasi waktu otomatis NTP (`timedatectl`), format 24-jam/12-jam, zona waktu (`WIB`, `WITA`, `WIT`, `Asia/Singapore`, `UTC`), & kalender **Pasaran Jawa**.
+  16. **Tentang Sistem** — informasi CPU, RAM, Disk, driver GPU/KMS, kernel, edisi KarsaOS, serta pengubah nama perangkat (*Hostname* via `hostnamectl`).
+  17. **Pengelolaan Daya** — status baterai/AC, profil daya (*Hemat Daya / Seimbang / Performa Tinggi*), batas mati layar & tidur, serta aksi penutup layar laptop.
+- **Aplikasi Inti Bawaan (Terintegrasi Penuh di Wayland)**:
+  - **Terminal**: KDE **Konsole** dengan **Fish Shell** (`/usr/bin/fish`) sebagai shell interaktif bawaan (`Win+Enter`).
+  - **File Manager**: KDE **Dolphin** + `kio-extras` (`Win+E`).
+  - **Text & Code Editor**: KDE **Kate** (`Win+K`).
+  - **Sinkronisasi Tema Otomatis (`kde_sync`)**: setiap perubahan tema gelap/terang, warna aksen, font, skala UI, maupun mouse kidal di `karsa-settings` otomatis ditulis ke `~/.config/kdeglobals`, `Karsa.profile`, dan `fonts.conf` sehingga aplikasi Qt5/KDE tampil selaras tanpa *double titlebar* (`xdg-decoration` Server-Side).
 
 ## Build Manual (Tanpa GitHub Actions)
 
